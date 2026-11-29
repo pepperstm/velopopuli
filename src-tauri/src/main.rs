@@ -18,6 +18,7 @@ mod smart;
 mod snapshot;
 mod store;
 mod terrain;
+mod webgl;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -88,6 +89,10 @@ fn main() {
                 http,
                 rides_lock: Mutex::new(()),
             });
+            // Some older macOS web views keep WebGL 2 switched off (#93); the 3D view needs it.
+            if let Some(window) = app.get_webview_window("main") {
+                webgl::ensure_webgl2(&window);
+            }
             // Reconnect the sensors from last time: the ANT+ stick if it was on, and the
             // Bluetooth sensors connected before, as they wake up.
             let handle = app.handle().clone();
