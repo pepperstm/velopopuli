@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { Barriers } from './barriers'
+import { createRenderer } from './gl'
 import { SURFACES, surfaceRuns, surfaceTexture } from './surfaces'
 import { api } from '../bridge'
 import { bankAt, halfWidthAt, leanAt, sampleAt, wrapDist, wrapGap, type Route, type RoutePos } from '../core/gpx'
@@ -37,6 +38,16 @@ const CAMERAS = [
   { back: 38, up: 62, side: 0, lookAhead: 22, lookUp: 0 }
 ]
 
+/** A rounded rectangle path. Drawn with arcTo, not ctx.roundRect, which some older macOS web views lack (#93). */
+function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.moveTo(x + r, y)
+  ctx.arcTo(x + w, y, x + w, y + h, r)
+  ctx.arcTo(x + w, y + h, x, y + h, r)
+  ctx.arcTo(x, y + h, x, y, r)
+  ctx.arcTo(x, y, x + w, y, r)
+  ctx.closePath()
+}
+
 function textSprite(text: string, background: string, color = '#ffffff', border?: string): THREE.Sprite {
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')!
@@ -48,13 +59,13 @@ function textSprite(text: string, background: string, color = '#ffffff', border?
   ctx.font = font
   ctx.fillStyle = background
   ctx.beginPath()
-  ctx.roundRect(0, 0, w, 72, 18)
+  roundedRect(ctx, 0, 0, w, 72, 18)
   ctx.fill()
   if (border) {
     ctx.strokeStyle = border
     ctx.lineWidth = 8
     ctx.beginPath()
-    ctx.roundRect(4, 4, w - 8, 64, 14)
+    roundedRect(ctx, 4, 4, w - 8, 64, 14)
     ctx.stroke()
   }
   ctx.fillStyle = color
@@ -223,7 +234,7 @@ export class World {
     /** A velodrome's track, with its own finish line painted on it: no arches. */
     private venue = false
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+    this.renderer = createRenderer(canvas)
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     // Long-range haze: nearby hills stay crisp, far ranges fade into the sky.
     this.scene.fog = new THREE.Fog(HORIZON, 300, 8500)
