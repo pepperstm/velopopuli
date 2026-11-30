@@ -12,7 +12,7 @@ A free, open-source indoor-cycling app: import any GPX route, ride it on a smart
 
 It started on 2026-10-13 as "WinterMiles" (an icTrainer alternative for riding GPX routes over winter), was rewritten the same day from Electron/TypeScript into Rust + Tauri for low overhead, renamed "Velo Populi" and then "VeloPopuli" to match the website.
 
-## 2. Where it stands (18 November 2026: v0.3.10 released, `main` ahead of it)
+## 2. Where it stands (23 November 2026: v0.4.0 in release candidates, v0.3.10 the latest full release)
 
 **Solid and tested:** route building (GPX parsing, resampling, smoothing, climb detection), physics, ride recording and FIT export, workouts (.zwo/.erg/.mrc and built-ins), fitness maths, gamification, the 3D world (terrain with roads cut into hillsides, buildings, forests of six kinds of tree with sprites in the distance, field boundaries and hedge-banked lanes, water, the surrounding road network, bridges, tunnels, overpasses, road surface/width/markings, race barriers that lean with the road and netting round hairpins, landmarks, weather), the virtual-gear maths, diagnostics, the relay. 156 automated tests (132 core, 1 relay, 23 app; four of the app tests need the network and are skipped by default), plus visual checks through the automated smoke harness (section 6).
 
@@ -37,13 +37,13 @@ It started on 2026-10-13 as "WinterMiles" (an icTrainer alternative for riding G
 
 ### Work in progress (18 November 2026)
 
-Since v0.3.10 `main` has gained the route finder's routing styles, loops, drag to edit and route breakdown (#87) and AppImage update information (#88). Neither is released yet; they go out in 0.3.11.
+`main` is version 0.4.0, released as candidates (`v0.4.0-rc.N`, see `docs/developers/releasing.md`) until the [v0.4.0 milestone](https://github.com/pepperstm/velopopuli/milestone/1) is done. Since v0.3.10 it has gained the route finder's routing styles, loops, drag to edit and route breakdown (#87), AppImage update information (#88), target power in the FIT file (#95), steady crawling on steep climbs (#94), overlay mode (#102), the Glass theme (#103) and sound (#119).
 
 | Where | What | State |
 |---|---|---|
 | PR #89 (from RalfLeonFasler, issue #69) | OpenBikeNet: meet riders from other apps on Herne Hill (`herne-hill-450`) | Draft. Changes requested on 2026-11-18, mostly around reconnects: stale riders after a drop, queued updates sent in a burst, fast retries after a fatal error, a group link left open, speed sent while paused. Still to do before merging: a live ride with a second app (OpenRadlr) through the public server |
-| Branch `next` | World update (#39): imagery on the ground (national orthophotos, Sentinel-2 cloudless, or the rider's own provider), buildings styled by region, skyline landmarks, live weather with its wind in the physics | Built, not in `main` or any release. Last brought up to date at v0.3.8, so it needs `main` merged in again (v0.3.9, v0.3.10 and later) before it can land |
-| Branch `feature/visual-style` (issue #50) | Settings → Virtual world → Visual style: Simple or Satellite, replacing the imagery checkbox | One commit, built on `next`, so it lands with or after it |
+| Branch `testing` (called `next` until 25 November 2026) | World update (#39): imagery on the ground (national orthophotos, Sentinel-2 cloudless, or the rider's own provider), buildings styled by region, skyline landmarks, live weather with its wind in the physics | Built, not in `main` or any release. Last brought up to date at v0.3.8, so it needs `main` merged in again (v0.3.9, v0.3.10 and later) before it can land. Not planned for 0.4.0; it lands in a later release |
+| Branch `feature/visual-style` (issue #50) | Settings → Virtual world → Visual style: Simple or Satellite, replacing the imagery checkbox | One commit, built on `testing`, so it lands with or after it |
 
 ## 3. Repository map
 
@@ -99,6 +99,7 @@ How a ride flows end to end, and how each part works, is in the [developer pages
 - **Caches have versions:** buildings `FORMAT` (2) and `SCENERY_FORMAT` (4) in `mapdata.rs`; road tags `WAY_TAGS` (4, since field boundaries in #58) in `world/surface.rs`. Bump the relevant one when the cached shape changes, or old caches will be read wrongly.
 - **Secrets** (Strava, Home Assistant, GitHub none): OS keychain on macOS/Windows under the service name **"Velo Populi"** (with the space, kept on purpose so saved logins survive the rename), files with 0600 permissions on Linux. Each connector's credentials are one entry named after its id (`strava`, …); the Home Assistant token is `homeassistant`.
 - **Uploads:** a ride records where it went in `RideSummary.uploads` by connector id. Rides from before v0.3.10 carry `stravaActivityId` instead; `RideSummary::upload()` (Rust) and `uploadOf()` (page) read both, and `connector_upload` copies it into `uploads` when it next writes the list. The old field is kept alongside for a release or two so 0.3.9 still sees the ride as uploaded. The old `stravaAutoUpload` setting becomes `autoUpload: ["strava"]` in `mergeSettings`.
+- **FIT files:** each record carries a `target_power` developer field (watts, invalid when the trainer wasn't holding a target), declared at the start of the file under VeloPopuli's application UUID `d15c7f0c-de7b-4272-8c63-37ff17f724f6` (`APP_ID` in `fit.rs`). Never change the UUID: readers use it to tell our fields from other apps'. More per-second values (gradient, gear) can be added the same way with `Writer::message_ext`.
 - **Logs:** `logs/diagnostics-<time>.log`, last 12 runs kept.
 
 ## 5. Building

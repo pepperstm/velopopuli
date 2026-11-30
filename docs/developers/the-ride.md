@@ -2,6 +2,15 @@
 
 One ride in progress is a `RideEngine` ([`crates/core/src/ride.rs`](../../crates/core/src/ride.rs)), wrapped by a `Session` ([`src-tauri/src/session.rs`](../../src-tauri/src/session.rs)), which owns the thread, talks to the devices and saves the result. The loop's timing is in [Architecture](architecture.md#from-ride-to-the-summary).
 
+## Which way round
+
+`RideRequest.direction` ([`gpx::Direction`](../../crates/core/src/gpx.rs)) rides a route as drawn, reversed, or out and back. `load_route_in` builds a new route from the stored points, reversed or followed by themselves reversed, so everything downstream (climbs, the world, the profile) just sees a route. Out and back turns on the spot at the far end; corner rounding makes the turn, a few metres short of the end. It ends where it started, so it counts as a loop.
+
+- The map data is cached under the route's own id: it's the same area whichever way it's ridden.
+- Personal bests, best times and photos are kept under the id with the direction added (`<id>-reverse`, `<id>-out-and-back`; `Prepared::ride_key`).
+- Ghosts and saved segments are measured along the route as drawn, so they're only used going forward.
+- A velodrome's track (it has its own clockwise version) and group rides (everyone rides the same route) always go forward.
+
 ## The engine
 
 `RideEngine::tick(dt, input, wall_ms)` is called every 20 ms with the merged power, cadence and heart rate. In order, it:
@@ -74,6 +83,16 @@ Laps are offered only on a closed route (`Route.closed`, asked through `route_is
 
 Anything comparing distances on a lap ride must allow for the wrap. That includes the chase camera, rivals just behind the rider, the barriers and the profile behind them, and a group rider sitting at exactly 0 or `total`. The page has `wrapDist` and `wrapGap` for this (`web/src/core/gpx.ts`).
 
+### Laps in the recording
+
+Separately from `lap` (the loop being ridden), the engine splits the recording into laps for the FIT file. `mark_lap` ends the lap being ridden at the current sample and starts the next. It's called by:
+
+- the **Lap** button, `L` and the controller's Lap button (`RideEngine::lap`, via the `ride_lap` command). A manual lap under 3 seconds is ignored, so a double press makes no empty lap;
+- a **workout step** changing, checked each tick, so **Skip step** counts too. A step skipped before a second is ridden makes no lap; the lap carries on as the new step;
+- the **line on a loop**, at the wrap.
+
+Each lap remembers the workout step it started in. `last_lap` (a `LapResult`) is what the ride screen shows for a few seconds after a manual lap.
+
 ## Recording
 
 Every second, `record` appends a `FitSample`: time, position, height, `ridden`, speed, power (rounded), heart rate and cadence. Timestamps strictly increase even if two samples fall in the same wall-clock second, as FIT requires. Alongside, it keeps running totals:
@@ -83,11 +102,11 @@ Every second, `record` appends a `FitSample`: time, position, height, `ridden`, 
 - **normalised power**: the fourth-power mean of the 30-second rolling average;
 - **TSS**: `elapsed × NP × (NP / FTP) / (FTP × 3600) × 100`.
 
-[`fit.rs`](../../crates/core/src/fit.rs) writes the FIT file: `file_id` (activity), timer start and stop events, one record per sample, one lap, the session totals and the activity, with the local time offset. Laps on a lap ride aren't written as separate FIT laps yet. [`crates/core/examples/fitinfo.rs`](../../crates/core/examples/fitinfo.rs) prints a FIT file with an independent decoder, for checking.
+[`fit.rs`](../../crates/core/src/fit.rs) writes the FIT file: `file_id` (activity), timer start and stop events, one record per sample, the laps (above; the ride as one lap if none were marked), the session totals and the activity, with the local time offset. Each lap has its own totals, its `lap_trigger` (manual, time for a workout step, position_lap for a loop, session_end for the last) and, on a workout, `wkt_step_index`. A workout ride also writes `workout` and `workout_step` messages: each step's duration, and its power target as a percentage of FTP. [`crates/core/examples/fitinfo.rs`](../../crates/core/examples/fitinfo.rs) prints a FIT file with an independent decoder, for checking.
 
 ## The end of a ride
 
-`Session::finish`:
+`Session::finish` halts the session and calls `save_ride`, then removes the checkpoint (below):
 
 1. **Too short?** Under 60 samples (a minute), nothing is saved and `None` comes back. The page warns before that ([`Ride.tsx`](../../web/src/ui/Ride.tsx), `leaving`).
 2. **The FIT file** goes to `activities/velopopuli-<YYYY-MM-DD-HHMM>-<route slug>.fit` in the data folder, and is copied to the export folder if one is set.
@@ -100,6 +119,18 @@ Every second, `record` appends a `FitSample`: time, position, height, `ridden`, 
 6. **An FTP estimate** is offered if this ride suggests a higher one (below).
 
 Back on the summary screen, connectors set to upload automatically get the ride straight away ([`Summary.tsx`](../../web/src/ui/Summary.tsx), `UploadButtons`). The others show an upload button. Each upload is recorded in `RideSummary.uploads` by connector id (see [Connectors](connectors-and-services.md#uploads)).
+
+## Checkpoints
+
+A ride cut short by the app quitting can be carried on or saved ([`checkpoint.rs`](../../src-tauri/src/checkpoint.rs)).
+
+- **Saving:** while riding, a thread saves a `Checkpoint` to the `ride-checkpoint` key every 30 s, once the ride is long enough to keep and whenever it has moved on: the `RideRequest` it started from, the route's name, and `RideEngine::progress()`. That `RideProgress` holds the position, lap, times, samples, laps, climb and segment bests, the workout's time and intensity, the gear and the pace riders' places. The running totals (average power, NP, kJ) aren't kept: `resume` works them out again from the samples. The store writes to a temporary file and renames it, so a crash mid-write leaves the last good checkpoint.
+- **On launch** (and whenever the rider leaves the ride screen), `ride_checkpoint` says if there is one, and the app asks:
+  - **Carry on** is `ride_start` with `resume: true`: the session is set up from the checkpoint's own request, then `RideEngine::resume` restores it. The next sample is stamped with the wall clock, so the time away is a gap in the file, as a pause would be, and isn't moving time. A climb or segment part-way through isn't timed.
+  - **Save what you rode** (`ride_checkpoint_save`) sets the ride up with `Session::prepare`, without starting it, restores it, and saves it with `save_ride`.
+  - **Discard** (`ride_checkpoint_discard`) removes it.
+- **Removed** when a ride is saved (or ended too short to keep) and on discard. Leaving the ride screen any other way (an error) keeps it, so a ride that couldn't be saved is offered again. A checkpoint over three days old, or of a ride that had finished, can only be saved or discarded.
+- **Automated runs** don't write checkpoints, since they're stopped mid-ride on purpose; `VP_SMOKE_CHECKPOINT=1` turns them on and `VP_SMOKE_RESUME=1` carries one on.
 
 ## Streaks and the season goal
 

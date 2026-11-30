@@ -1,6 +1,14 @@
 // No console window alongside the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// The version riders see in reports: the release tag CI builds from (0.4.0-rc.1, say), or the
+/// crate version for any other build. Installers can't carry a suffix like -rc.1, so it's kept here.
+pub const VERSION: &str = match option_env!("VP_RELEASE_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+mod checkpoint;
 mod commands;
 mod connectors;
 mod devices;
@@ -11,6 +19,7 @@ mod issues;
 mod library;
 mod mapdata;
 mod native;
+mod overlay;
 mod photos;
 mod secrets;
 mod session;
@@ -47,6 +56,8 @@ pub struct AppState {
     pub session: Mutex<Option<Arc<Session>>>,
     /// The native renderer, while a ride uses it.
     pub native: Mutex<Option<native::Native>>,
+    /// The ordinary window, while the ride is shown as a floating overlay.
+    pub overlay: Mutex<Option<overlay::Normal>>,
     pub http: reqwest::Client,
     /// Held while the ride list is read, changed and written back by an upload, so two connectors
     /// finishing at once don't overwrite each other's record.
@@ -86,6 +97,7 @@ fn main() {
                 demo: Arc::new(DemoRider::default()),
                 session: Mutex::new(None),
                 native: Mutex::new(None),
+                overlay: Mutex::new(None),
                 http,
                 rides_lock: Mutex::new(()),
             });
@@ -146,6 +158,12 @@ fn main() {
             commands::ride_update_settings,
             commands::ride_intensity,
             commands::ride_skip_step,
+            commands::ride_lap,
+            commands::connector_planned_workouts,
+            commands::workout_import_connector,
+            commands::ride_checkpoint,
+            commands::ride_checkpoint_save,
+            commands::ride_checkpoint_discard,
             commands::ride_shift,
             commands::gears_preview,
             commands::segments_fetch,
@@ -179,6 +197,8 @@ fn main() {
             commands::native_capture,
             commands::native_saving,
             commands::native_available,
+            commands::native_pause,
+            commands::overlay_set,
             commands::ride_finish,
             commands::ride_abort,
             commands::connectors_list,

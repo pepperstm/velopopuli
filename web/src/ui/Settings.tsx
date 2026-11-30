@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
 import { errorText } from '../bridge'
+import * as sound from '../core/sound'
 import { api, useSettings } from '../state'
 import type { ConnectorEntry, ConnectorInfo, ConnectorStatus, GearPreview, GearSettings, Settings } from '../types'
 import { ReportButton } from './Diagnostics'
+import { KeyboardHelp } from './KeyboardHelp'
+import { generalShortcuts, keyName, plannerShortcuts, rideShortcuts } from './shortcuts'
 
 function Num(props: {
   label: string
@@ -71,15 +74,6 @@ function teeth(text: string): number[] {
     .filter((t) => t >= 6 && t <= 90)
 }
 
-/** A key name as the rider would recognise it. */
-function keyName(key: string): string {
-  return (
-    ({ ' ': 'Space', ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', PageDown: 'Page Down', PageUp: 'Page Up' } as Record<string, string>)[
-      key
-    ] ?? key
-  )
-}
-
 function KeyList(props: { label: string; keys: string[]; onChange: (keys: string[]) => void }): React.JSX.Element {
   const [listening, setListening] = useState(false)
   useEffect(() => {
@@ -115,6 +109,7 @@ function GearsCard(): React.JSX.Element {
   const g = settings.gears
   const set = (patch: Partial<GearSettings>): void => update((s) => ({ ...s, gears: { ...s.gears, ...patch } }))
   const [preview, setPreview] = useState<GearPreview | null>(null)
+  const [help, setHelp] = useState(false)
   const [rings, setRings] = useState(g.chainrings.join(', '))
   const [cogs, setCogs] = useState(g.cogs.join(', '))
   useEffect(() => {
@@ -127,6 +122,20 @@ function GearsCard(): React.JSX.Element {
   return (
     <section className="card">
       <h2>Gears</h2>
+      <p className="muted small">
+        Every key on the ride screen, and the controller buttons that do the same:{' '}
+        <a
+          href="#"
+          onClick={(e) => {
+            e.preventDefault()
+            setHelp(true)
+          }}
+        >
+          Keyboard shortcuts
+        </a>
+        .
+      </p>
+      {help && <KeyboardHelp sections={[rideShortcuts(settings, null), plannerShortcuts(), generalShortcuts()]} onClose={() => setHelp(false)} />}
       <div className="seg gear-mode">
         <button className={!virtual ? 'on' : ''} onClick={() => set({ mode: 'real' })}>
           My bike's gears
@@ -303,6 +312,18 @@ function ConnectorCard({ info, status: initial }: { info: ConnectorInfo; status:
             Connected{status.account ? ` to ${status.account}` : ''}. {info.description}
           </p>
           <Toggle label="Upload every ride automatically" value={auto} onChange={setAuto} />
+          {auto && (
+            <Num
+              label="Ask first for rides shorter than"
+              value={settings.autoUploadMinMinutes}
+              onChange={(v) => update((s) => ({ ...s, autoUploadMinMinutes: v }))}
+              min={0}
+              max={120}
+              step={5}
+              suffix="min"
+              hint="A test ride or a cut-short warm-up waits for you to say yes on the summary. 0 uploads every ride. Shared by every service."
+            />
+          )}
           <button disabled={busy} onClick={() => void run(() => api.connectors.disconnect(info.id))}>
             Disconnect
           </button>
@@ -477,6 +498,7 @@ export function SettingsScreen(): React.JSX.Element {
   const physics = (patch: Partial<Settings['physics']>): void => update((s) => ({ ...s, physics: { ...s.physics, ...patch } }))
   const trainer = (patch: Partial<Settings['trainer']>): void => update((s) => ({ ...s, trainer: { ...s.trainer, ...patch } }))
   const look = (patch: Partial<Settings['look']>): void => update((s) => ({ ...s, look: { ...s.look, ...patch } }))
+  const soundSet = (patch: Partial<Settings['sound']>): void => update((s) => ({ ...s, sound: { ...s.sound, ...patch } }))
   const goal = (patch: Partial<Settings['goal']>): void => update((s) => ({ ...s, goal: { ...s.goal, ...patch } }))
 
   return (
@@ -509,6 +531,13 @@ export function SettingsScreen(): React.JSX.Element {
             <select value={settings.units} onChange={(e) => update((s) => ({ ...s, units: e.target.value as Settings['units'] }))}>
               <option value="metric">Metric (km, m)</option>
               <option value="imperial">Imperial (mi, ft)</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Theme</span>
+            <select value={settings.theme} onChange={(e) => update((s) => ({ ...s, theme: e.target.value as Settings['theme'] }))}>
+              <option value="glass">Glass</option>
+              <option value="simple">Simple</option>
             </select>
           </label>
         </div>
@@ -687,6 +716,58 @@ export function SettingsScreen(): React.JSX.Element {
             ))}
           </div>
         )}
+      </section>
+
+      <section className="card">
+        <h2>Sound</h2>
+        <p className="muted">
+          Beeps before each workout step changes, a fanfare at every summit, bells for a best or a lap, and a warning if a sensor drops out.
+        </p>
+        <label className="field">
+          <span>Volume · {Math.round(settings.sound.volume * 100)}%</span>
+          <input type="range" min={0} max={1} step={0.05} value={settings.sound.volume} onChange={(e) => soundSet({ volume: Number(e.target.value) })} />
+        </label>
+        <Toggle
+          label="Workout countdown"
+          hint="Three beeps before a step changes, and a tone as the next one starts."
+          value={settings.sound.workout}
+          onChange={(v) => soundSet({ workout: v })}
+        />
+        <Toggle
+          label="Summits, bests, laps and the finish"
+          hint="A fanfare at the top of each climb, bells for a personal best or a lap, a warning if a sensor drops out."
+          value={settings.sound.moments}
+          onChange={(v) => soundSet({ moments: v })}
+        />
+        <div className="row wrap">
+          <button
+            onClick={() => {
+              sound.setVolume(settings.sound.volume)
+              sound.fanfare()
+            }}
+          >
+            Play the summit fanfare
+          </button>
+          <button
+            onClick={() => {
+              sound.setVolume(settings.sound.volume)
+              sound.countdown()
+              setTimeout(sound.countdown, 1000)
+              setTimeout(sound.countdown, 2000)
+              setTimeout(sound.stepStart, 3000)
+            }}
+          >
+            Play a countdown
+          </button>
+          <button
+            onClick={() => {
+              sound.setVolume(settings.sound.volume)
+              sound.personalBest()
+            }}
+          >
+            Play a best
+          </button>
+        </div>
       </section>
 
       <section className="card">

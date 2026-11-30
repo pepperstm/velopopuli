@@ -14,11 +14,14 @@ import type {
   GearSettings,
   GhostMeta,
   Planned,
+  PlannedWorkout,
+  RideCheckpoint,
   RideInit,
   RideRequest,
   RideSearch,
   RideState,
   RideSummary,
+  RouteDirection,
   RouteList,
   RouteMeta,
   Segment,
@@ -73,6 +76,7 @@ export const api = {
     start: (request: RideRequest) => invoke<RideInit>('ride_start', { request }),
     intensity: (delta: number) => invoke<void>('ride_intensity', { delta }),
     skipStep: () => invoke<void>('ride_skip_step'),
+    lap: () => invoke<void>('ride_lap'),
     shift: (delta: number) => invoke<void>('ride_shift', { delta }),
     routeData: () => invoke<ArrayBuffer>('ride_route_data'),
     roadMesh: () => invoke<ArrayBuffer>('ride_road_mesh'),
@@ -85,6 +89,11 @@ export const api = {
     updateSettings: (settings: Settings) => invoke<void>('ride_update_settings', { settings }),
     finish: () => invoke<RideSummary | null>('ride_finish'),
     abort: () => invoke<void>('ride_abort'),
+    /** A ride cut short by the app quitting, if there is one. */
+    checkpoint: () => invoke<RideCheckpoint | null>('ride_checkpoint'),
+    /** Saves the ride cut short as it was; null if it was too short to keep. */
+    checkpointSave: () => invoke<RideSummary | null>('ride_checkpoint_save'),
+    checkpointDiscard: () => invoke<void>('ride_checkpoint_discard'),
     onState: (cb: (s: RideState) => void) => on('ride:state', cb),
     onLoading: (cb: (message: string) => void) => on('ride:loading', cb),
     onControllerAction: (cb: (action: ControllerAction) => void) => on('controller:action', cb)
@@ -103,7 +112,11 @@ export const api = {
     /** One saved route, ready to preview and save like a planned one. */
     route: (id: string, routeId: string) => invoke<Planned>('connector_route', { id, routeId }),
     /** Every ride the rider has on the service, newest first, with a preview of each. */
-    rideList: (id: string) => invoke<RideSearch>('connector_ride_list', { id })
+    rideList: (id: string) => invoke<RideSearch>('connector_ride_list', { id }),
+    /** Workouts planned on the service's training calendar for the next two weeks. */
+    planned: (id: string) => invoke<PlannedWorkout[]>('connector_planned_workouts', { id }),
+    /** Adds a planned workout to the library (again, to update it); returns its name. */
+    addPlanned: (id: string, workoutId: string) => invoke<string>('workout_import_connector', { id, workoutId })
   },
   workouts: {
     list: () => invoke<WorkoutMeta[]>('workouts_list'),
@@ -132,8 +145,11 @@ export const api = {
     camera: (index?: number) => invoke<void>('native_camera', { index: index ?? null }),
     look: (look: Record<string, unknown>) => invoke<void>('native_look', { look }),
     capture: () => invoke<[number, string | null]>('native_capture'),
-    saving: () => invoke<boolean>('native_saving')
+    saving: () => invoke<boolean>('native_saving'),
+    pause: (paused: boolean) => invoke<void>('native_pause', { paused })
   },
+  /** The ride as a small see-through panel floating over other apps, or back to the full window. */
+  overlay: (on: boolean) => invoke<void>('overlay_set', { on }),
   weatherNow: (lat: number, lon: number) => invoke<number>('weather_now', { lat, lon }),
   fitness: () => invoke<FitnessOverview>('fitness_overview'),
   geo: {
@@ -171,10 +187,14 @@ export const api = {
         ghosts: string[] | null
         clip: number | null
         shift: number | null
+        lap: number | null
         scroll: string | null
         laps: number | null
         route: string | null
         plan: string | null
+        overlay: boolean
+        resume: boolean
+        direction: RouteDirection | null
       } | null>('smoke_config'),
     frame: (index: number) => invoke<void>('smoke_frame', { index }),
     done: (png: string | null, info: string) => invoke<void>('smoke_done', { png, info })

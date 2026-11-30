@@ -14,6 +14,8 @@ export interface Settings {
   scenery: boolean
   /** Connector ids (see ConnectorInfo) every finished ride is sent to without asking. */
   autoUpload: string[]
+  /** Rides shorter than this many minutes aren't uploaded automatically: the summary asks first. 0 uploads every ride. */
+  autoUploadMinMinutes: number
   exportDir: string
   goal: { name: string; distanceKm: number; deadline: string; from: string }
   look: { timeOfDay: TimeOfDay; weather: Weather; landmarks: boolean; photos: boolean; mapillaryToken: string }
@@ -31,7 +33,13 @@ export interface Settings {
   nativeRenderer: boolean
   diagnostics: boolean
   gears: GearSettings
+  /** How the app's screens look: frosted glass (the default) or the flat, solid look from before. */
+  theme: Theme
+  /** Beeps, chimes and fanfares during a ride. */
+  sound: { volume: number; workout: boolean; moments: boolean }
 }
+
+export type Theme = 'glass' | 'simple'
 
 /** Real gears (shift the bike as normal) or virtual gears (the bike stays in one gear). */
 export interface GearSettings {
@@ -71,6 +79,7 @@ export const DEFAULT_SETTINGS: Settings = {
   buildings: true,
   scenery: true,
   autoUpload: [],
+  autoUploadMinMinutes: 15,
   exportDir: '',
   goal: { name: 'Winter miles', distanceKm: 1000, deadline: '', from: '' },
   look: { timeOfDay: 'day', weather: 'clear', landmarks: true, photos: false, mapillaryToken: '' },
@@ -91,7 +100,9 @@ export const DEFAULT_SETTINGS: Settings = {
     startGear: 0,
     keysHarder: [']', '=', 'PageDown', 'ArrowRight'],
     keysEasier: ['[', '-', 'PageUp', 'ArrowLeft']
-  }
+  },
+  theme: 'glass',
+  sound: { volume: 0.6, workout: true, moments: true }
 }
 
 export type SurfaceClass = 'paved' | 'cobbles' | 'gravel' | 'dirt' | 'unknown'
@@ -301,6 +312,24 @@ export interface RideRequest {
   groupRoom?: string | null
   /** Laps on a closed route: absent or null = none, 0 = until I stop, n = n laps. Ghosts are off on lap rides. */
   laps?: number | null
+  /** Which way to ride the route: as drawn, reversed, or there and back. Velodromes and group rides go forward. */
+  direction?: RouteDirection
+  /** Carry on the ride cut short (the backend uses its own saved request). */
+  resume?: boolean
+}
+
+export type RouteDirection = 'forward' | 'reverse' | 'outAndBack'
+
+/** A ride cut short by the app quitting, saved as it went. */
+export interface RideCheckpoint {
+  request: RideRequest
+  routeName: string
+  /** Unix ms. */
+  savedAt: number
+  durationS: number
+  distanceM: number
+  /** Recent enough to carry on; otherwise it can only be saved or discarded. */
+  canCarryOn: boolean
 }
 
 export interface Profile {
@@ -366,6 +395,21 @@ export interface ConnectorEntry {
   listsRoutes: boolean
   /** One of the rider's rides on the service can be imported as a route. */
   importsRoutes: boolean
+  /** The service has a training calendar whose planned workouts can be added (Workouts screen). */
+  plansWorkouts: boolean
+}
+
+/** A workout planned on the rider's training calendar on a service. */
+export interface PlannedWorkout {
+  id: string
+  /** YYYY-MM-DD, in the rider's time zone. */
+  date: string
+  name: string
+  description: string
+  durationS: number
+  load: number | null
+  /** Already in the workout library. */
+  added: boolean
 }
 
 /** One of the rider's saved routes on a service. */
@@ -471,6 +515,17 @@ export interface Landmark {
   detail: string
 }
 
+/** A lap just finished: by the Lap button (`manual`), a workout step or a loop's line. */
+export interface LapResult {
+  /** From 1. */
+  number: number
+  manual: boolean
+  timeS: number
+  distanceM: number
+  avgPower: number
+  avgHr: number | null
+}
+
 export interface ClimbResult {
   index: number
   climb: Climb
@@ -479,7 +534,7 @@ export interface ClimbResult {
 }
 
 /** A handlebar-controller press, already narrowed to one action (see `devices/obc.rs`). */
-export type ControllerAction = 'shiftHarder' | 'shiftEasier' | 'harder' | 'easier' | 'skipStep' | 'pause' | 'resume' | 'camera'
+export type ControllerAction = 'shiftHarder' | 'shiftEasier' | 'harder' | 'easier' | 'skipStep' | 'pause' | 'resume' | 'lap' | 'camera'
 
 /** Streamed from the simulation about 20 times a second. */
 export interface RideState {
@@ -487,6 +542,8 @@ export interface RideState {
   distance: number
   /** Current lap, from 1 (1 on a ride without laps). */
   lap: number
+  /** The lap just finished, for a few seconds after it ends. */
+  lapResult: LapResult | null
   /** Total metres ridden, across all laps. */
   ridden: number
   speed: number
