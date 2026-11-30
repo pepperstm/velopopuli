@@ -57,6 +57,7 @@ When more than one device reports the same thing, the most direct measurement wi
 ## It won't connect, or keeps dropping out
 
 1. Close every other app that could be connected to the trainer (see above), then remove and re-add it under Devices.
+   If the trainer stops answering while it connects (common just after quitting and reopening the app, while it still holds on to the old connection), the app disconnects and tries again by itself. If it still won't, turn the trainer off and on. *New in 0.4.0: before, the app waited 25 seconds and gave up.*
 2. Try the other connection: ANT+ if Bluetooth misbehaves, or the other way round.
 3. Ride for a few minutes until it goes wrong, then press **Report a problem… → Report on GitHub…** on the ride summary. The report shows every connection, drop-out and message the trainer sent, which is usually enough to fix it. See [[Reporting problems]].
 
@@ -66,5 +67,6 @@ Real-world testing has only just begun. Please add your trainer to an issue (wor
 
 | Trainer or sensor | Connection | Result |
 |---|---|---|
+| Elite Direto X | Bluetooth, macOS 11 (Intel) | Connects with sim resistance; sometimes stopped answering while connecting, now retried ([#138](https://github.com/pepperstm/velopopuli/issues/138)) |
 | Tacx Vortex Smart (T2180) | Bluetooth | First test: dropped out and showed no power; being investigated with diagnostics |
 | XOSS speed sensor | Bluetooth, Linux | Works from 0.3.10. Earlier versions couldn't connect while still searching ([#70](https://github.com/pepperstm/velopopuli/issues/70)) |
