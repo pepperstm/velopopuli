@@ -21,6 +21,7 @@ v'     = clamp(the positive root, 0, max_speed)         1.4 kg stands in for the
 - `m` is rider plus bike (defaults 75 + 9 kg), `θ` the slope angle from the gradient, `g` 9.80665.
 - **Air density** falls with height: `ρ(h) = 1.225 × e^(−h / 8500)`. Riding at 2,000 m is noticeably faster for the same power.
 - **Defaults** (`PhysicsSettings`): CdA 0.32 m², Crr 0.004 (road tyres on tarmac), top speed 80 km/h. The top speed stands in for braking on descents, since corners aren't modelled.
+- **Freewheeling** (`TrainerSettings::freewheel`, on by default; #114): when the rider stops pedalling (`RideInput::coasting`: cadence under 10 rpm with power under 40 W, or no cadence reading and power under 5 W), the engine uses 0 W, so the bike coasts on gravity, rolling resistance and drag, and a trainer still reporting watts as its flywheel spins down isn't counted (on screen or in the FIT file). See "The gradient sent" for the trainer side.
 - The bike is held still until the rider pedals (under 0.3 m/s and 5 W), even if the start points downhill. A tick longer than 0.25 s (after a stall or sleep) is cut short so the rider doesn't jump down the road.
 
 At 200 W on the flat with the defaults that's about 34 km/h.
@@ -69,6 +70,8 @@ g = clamp(g, −max_grade, max_grade) 15% by default (0 turns the cap off)
 ```
 
 Then it **adds the surface's extra rolling resistance as gradient**: `+ (Crr_here − Crr_base)`. On a slope the extra force is `m·g·ΔCrr` either way, and every trainer follows gradient while some ignore the Crr they're sent. So cobbles feel heavy on any trainer. Paused or finished, the gradient is 0.
+
+While **freewheeling**, any uphill gradient (after virtual gears) is sent as 0, so the flywheel spins down freely; descents pass through. Once the rider pedals again it comes back over `FREEWHEEL_RAMP_S` (2 s), with commands sent four times a second while it does (`RideEngine::resistance_share`, `freewheel_grade`).
 
 `crr` sent is the rider's base Crr. `cw` is the wind coefficient `½·ρ(h)·CdA` in kg/m, the form trainers expect in simulation mode.
 
