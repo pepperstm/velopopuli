@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { levelFor } from './core/fmt'
 import { api, applyTheme, mergeSettings, refreshDevices, SettingsContext, smokeHooks, useDevices } from './state'
 import { EMPTY_PROFILE, type Profile, type RideCheckpoint, type RideRequest, type RideSummary, type RouteMeta, type Settings } from './types'
+import { createClickV2Navigation } from './ui/clickV2'
 import { Devices } from './ui/Devices'
 import { Explore } from './ui/Explore'
 import { History } from './ui/History'
@@ -108,6 +109,9 @@ export function App(): React.JSX.Element | null {
   // A ride cut short by the app quitting (or one that couldn't be saved or carried on): offer
   // to carry it on or save it. A ride being ridden clears its own when it's saved.
   const riding = screen.name === 'ride'
+  useEffect(() => {
+    if (!riding) return api.devices.onClickV2Press(createClickV2Navigation(() => setScreen({ name: 'home' })))
+  }, [riding])
   useEffect(() => {
     if (!riding) api.ride.checkpoint().then(setCutShort, () => setCutShort(null))
   }, [riding])

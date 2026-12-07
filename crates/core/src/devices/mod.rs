@@ -6,6 +6,7 @@ pub mod ant;
 pub mod ble;
 pub mod obc;
 pub mod profiles;
+pub mod zwift_click;
 
 use std::collections::HashMap;
 

@@ -1686,3 +1686,12 @@ body.overlay canvas.world {
 .op-controls button {
   padding: 5px 12px;
 }
+
+/* Keep controller focus visible even when the last input was a mouse. */
+#root [data-click-v2-focus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+#root [data-click-v2-select]:focus {
+  outline-style: dashed;
+}

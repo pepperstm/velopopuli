@@ -53,7 +53,7 @@ export function ResumeRide({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal resume-ride">
+      <div className="modal resume-ride" data-click-v2-modal>
         <h2>{canCarryOn ? `Carry on your ride on ${routeName}?` : `Your ride on ${routeName} wasn't saved`}</h2>
         <p>
           VeloPopuli closed before the ride ended, {ago(savedAt)}.{' '}
@@ -74,7 +74,9 @@ export function ResumeRide({
             <button className="danger" disabled={busy !== ''} onClick={() => void discard()}>
               Discard it
             </button>
-            <button onClick={() => setDiscarding(false)}>Keep it</button>
+            <button data-click-v2-back onClick={() => setDiscarding(false)}>
+              Keep it
+            </button>
           </div>
         ) : (
           <div className="row wrap">

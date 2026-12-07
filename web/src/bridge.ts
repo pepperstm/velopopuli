@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 import type {
   Badge,
   BtCandidate,
+  ClickV2Button,
   ConnectorEntry,
   ConnectorStatus,
   ControllerAction,
@@ -61,6 +62,7 @@ export const api = {
     scanStart: () => invoke<void>('ble_scan_start'),
     scanStop: () => invoke<void>('ble_scan_stop'),
     onCandidates: (cb: (c: BtCandidate[]) => void) => on('ble:candidates', cb),
+    onClickV2Press: (cb: (button: ClickV2Button) => void) => on('controller:click-v2', cb),
     connect: (id: string) => invoke<void>('ble_connect', { id }),
     antStart: () => invoke<void>('ant_start'),
     antStop: () => invoke<void>('ant_stop'),

@@ -41,7 +41,7 @@ export function ReportButton({
       </button>
       {open && (
         <div className="modal-backdrop">
-          <div className="modal">
+          <div className="modal" data-click-v2-modal>
             <h2>Save a diagnostics report</h2>
             <p className="muted small">
               One text file with what your sensors and trainer did over the last couple of days: connections, drop-outs, the data they sent and what was sent to
@@ -65,7 +65,7 @@ export function ReportButton({
               <button disabled={busy} onClick={() => void save(false)}>
                 Just save the report…
               </button>
-              <button className="ghost" onClick={() => setOpen(false)}>
+              <button className="ghost" data-click-v2-back onClick={() => setOpen(false)}>
                 Close
               </button>
             </div>

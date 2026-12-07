@@ -165,7 +165,7 @@ export function Devices(): React.JSX.Element {
 
       {scanning && (
         <div className="modal-backdrop">
-          <div className="modal">
+          <div className="modal" data-click-v2-modal>
             <h2>Searching for Bluetooth devices…</h2>
             <p className="muted small">Make sure it is awake (spin the pedals, press a controller button) and not connected to another app or head unit.</p>
             <div className="picker">
@@ -176,7 +176,7 @@ export function Devices(): React.JSX.Element {
                 </button>
               ))}
             </div>
-            <button className="ghost" disabled={!!connecting} onClick={stopScan}>
+            <button className="ghost" data-click-v2-back disabled={!!connecting} onClick={stopScan}>
               Cancel
             </button>
           </div>

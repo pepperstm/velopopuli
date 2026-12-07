@@ -146,6 +146,23 @@ If a device drops out (it goes to sleep, the trainer is switched off) it shows *
 - **Linux:** needs BlueZ running.
 - Not supported: older Wahoo KICKRs that only speak Wahoo's proprietary protocol (use ANT+ FE-C for those).
 
+### Zwift Click V2
+
+Wake both pods and add **Zwift Click V2 (Left)** and **Zwift Click V2 (Right)** separately under **Devices → Add Bluetooth device…**. Enable virtual gears under **Settings → Gears** to shift during a ride.
+
+| Button | Action |
+| --- | --- |
+| ← ↑ → ↓ | Move focus in menus, dialogs and the ride toolbar |
+| A | Select the focused control. For dropdowns, press A to begin, use the arrows to choose, then press A to confirm. |
+| B | Cancel a dropdown, close a dismissible dialog, or return to Routes. During a ride, open the end-ride confirmation. |
+| − / + | Shift to an easier / harder virtual gear |
+| Y | Cycle the ride camera |
+| Z | Mark a lap |
+
+An open dialog takes focus and suspends the ride shortcuts. The outline shows the selected control and changes to a dashed outline while choosing a dropdown value.
+
+The connection goes directly over Bluetooth. Firmware that requires a timed, server-signed Zwift unlock can pair without sending button events when that unlock has expired. This integration does not request or renew the unlock.
+
 ### Handlebar controllers (OpenBikeControl)
 
 [OpenBikeControl](https://openbikecontrol.org) is an open protocol for handlebar buttons. A controller that speaks it over Bluetooth (the Stages SB200 has it built in) works in VeloPopuli:
@@ -210,7 +227,7 @@ Your browser opens for approval. The key and tokens are stored in the system key
 - Hardware testing across trainers and sensors; pairing to specific ANT+ devices; multiple devices per type
 - Native renderer: Windows and Linux, and making it the default
 - More from OpenStreetMap: mapped roof shapes, other land cover (farmland, rock, glaciers), mapped leaf types, squares and car parks
-- Wahoo legacy protocol and steering; Di2 and Zwift Click/Play controllers as shifters for virtual gears without a bridge
+- Wahoo legacy protocol and steering; Di2, first-generation Zwift Click and Zwift Play controllers as shifters for virtual gears without a bridge
 
 ### Riding a real road, not a closed course
 

@@ -17,6 +17,7 @@ use velopopuli_core::devices::ant::{encode_message, msg};
 use velopopuli_core::devices::ble::*;
 use velopopuli_core::devices::obc::{self, Buttons, CHR_OBC_APP_INFO, CHR_OBC_BUTTONS, SVC_OBC};
 use velopopuli_core::devices::profiles::{decode_fec, fec_pages};
+use velopopuli_core::devices::zwift_click::{ClickButtons, Side};
 use velopopuli_core::devices::{DeviceInfo, DeviceKind, DeviceStatus, Readings, RevCounter, TrainerCommand, Transport, WHEEL_CIRCUMFERENCE};
 
 use super::{Devices, Handle};
@@ -77,6 +78,25 @@ const RETRY_AFTER: Duration = Duration::from_secs(15);
 /// ("le-connection-abort-by-local", "Service discovery timed out"), so on Linux the scan is
 /// stopped first. CoreBluetooth and WinRT connect fine while scanning.
 const QUIET_TO_CONNECT: bool = cfg!(target_os = "linux");
+
+const ZWIFT_COMPANY: u16 = 0x094a;
+const SVC_CLICK_V2: u16 = 0xfc82;
+const SVC_ZWIFT: Uuid = Uuid::from_u128(0x00000001_19ca_4651_86e5_fa29dcdd09d1);
+const CLICK_ASYNC: Uuid = Uuid::from_u128(0x00000002_19ca_4651_86e5_fa29dcdd09d1);
+const CLICK_SYNC_RX: Uuid = Uuid::from_u128(0x00000003_19ca_4651_86e5_fa29dcdd09d1);
+const CLICK_SYNC_TX: Uuid = Uuid::from_u128(0x00000004_19ca_4651_86e5_fa29dcdd09d1);
+const CLICK_ACTIVATION: [&[u8]; 3] = [b"RideOn\x02\x03", &[0x00, 0x08, 0x00], &[0x00, 0x08, 0x10]];
+
+fn click_side(props: &btleplug::api::PeripheralProperties) -> Option<Side> {
+    props.manufacturer_data.get(&ZWIFT_COMPANY).and_then(|data| Side::from_manufacturer_data(data))
+}
+
+fn click_name(side: Side) -> &'static str {
+    match side {
+        Side::Left => "Zwift Click V2 (Left)",
+        Side::Right => "Zwift Click V2 (Right)",
+    }
+}
 
 /// What a device must advertise to be listed: a cycling sensor, or an OpenBikeControl controller.
 fn sensor_services() -> [Uuid; 6] {
@@ -184,10 +204,11 @@ impl Ble {
                             ),
                         );
                     }
-                    if !props.services.iter().any(|s| wanted.contains(s)) || devices.contains(&format!("ble:{}", p.id())) {
+                    let side = click_side(&props);
+                    if (side.is_none() && !props.services.iter().any(|s| wanted.contains(s))) || devices.contains(&format!("ble:{}", p.id())) {
                         continue;
                     }
-                    found.push(Candidate { id: p.id().to_string(), name: props.local_name.unwrap_or_default() });
+                    found.push(Candidate { id: p.id().to_string(), name: side.map(|s| click_name(s).into()).or(props.local_name).unwrap_or_default() });
                 }
                 if found != sent {
                     let _ = devices.app().emit("ble:candidates", &found);
@@ -276,7 +297,9 @@ impl Ble {
 /// Connects to a peripheral, remembers it once the first connection works, and keeps it
 /// connected until it is removed.
 async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id: &str) -> Result<(), String> {
-    let name = peripheral.properties().await.ok().flatten().and_then(|p| p.local_name).filter(|n| !n.is_empty()).unwrap_or_else(|| "Bluetooth sensor".into());
+    let properties = peripheral.properties().await.ok().flatten();
+    let click_side = properties.as_ref().and_then(click_side);
+    let name = click_side.map(|s| click_name(s).into()).or_else(|| properties.and_then(|p| p.local_name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Bluetooth sensor".into());
     let id = format!("ble:{peripheral_id}");
     diag::event("dev", format!("dev={id} name={name:?} connecting"));
 
@@ -295,19 +318,19 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
         return Ok(());
     }
 
-    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx };
+    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx, click_side };
     let first = match tokio::time::timeout(OPEN_TIMEOUT, link.open()).await {
         Ok(Ok(session)) => session,
         Ok(Err(e)) => {
             diag::event("dev", format!("dev={id} first connection failed: {e}"));
             devices.remove(&id);
-            let _ = link.peripheral.disconnect().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), link.peripheral.disconnect()).await;
             return Err(e);
         }
         Err(_) => {
             diag::event("dev", format!("dev={id} first connection failed: timed out after {} s", OPEN_TIMEOUT.as_secs()));
             devices.remove(&id);
-            let _ = link.peripheral.disconnect().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), link.peripheral.disconnect()).await;
             return Err("Timed out connecting to the sensor.".into());
         }
     };
@@ -326,6 +349,20 @@ struct Session {
     wheel: RevCounter,
     power_wheel: RevCounter,
     buttons: Buttons,
+    click: Option<ClickSession>,
+}
+
+struct ClickSession {
+    buttons: ClickButtons,
+    sync_rx: Characteristic,
+    acknowledged: bool,
+}
+
+impl ClickSession {
+    async fn write(peripheral: &Peripheral, characteristic: &Characteristic, frame: &[u8]) -> btleplug::Result<()> {
+        let write_type = if characteristic.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) { WriteType::WithoutResponse } else { WriteType::WithResponse };
+        peripheral.write(characteristic, frame, write_type).await
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -340,6 +377,7 @@ struct Link {
     id: String,
     control_rx: mpsc::UnboundedReceiver<TrainerCommand>,
     stop_rx: watch::Receiver<bool>,
+    click_side: Option<Side>,
 }
 
 impl Link {
@@ -373,6 +411,8 @@ impl Link {
         let id = self.id.clone();
         let started = std::time::Instant::now();
         if !p.is_connected().await.unwrap_or(false) {
+            // CoreBluetooth's btleplug backend finishes its GATT discovery during connect.
+            diag::event("ble", format!("dev={id} opening peripheral"));
             p.connect().await.map_err(|e| format!("Could not connect: {e}"))?;
         }
         diag::event("ble", format!("dev={id} link up after {} ms", started.elapsed().as_millis()));
@@ -394,6 +434,18 @@ impl Link {
         let obc_buttons = find(Uuid::from_u128(SVC_OBC), Uuid::from_u128(CHR_OBC_BUTTONS));
         let obc_app_info = find(Uuid::from_u128(SVC_OBC), Uuid::from_u128(CHR_OBC_APP_INFO));
 
+        let find_click = |characteristic| find(uuid_from_u16(SVC_CLICK_V2), characteristic).or_else(|| find(SVC_ZWIFT, characteristic));
+        let click = if let Some(side) = self.click_side {
+            Some((
+                side,
+                find_click(CLICK_ASYNC).ok_or("Zwift Click V2 button characteristic is missing.")?,
+                find_click(CLICK_SYNC_RX).ok_or("Zwift Click V2 activation characteristic is missing.")?,
+                find_click(CLICK_SYNC_TX).ok_or("Zwift Click V2 response characteristic is missing.")?,
+            ))
+        } else {
+            None
+        };
+
         // Tacx's FE-C tunnel is only used when the trainer has no standard FTMS service.
         let tacx_rx = if ibd.is_some() { None } else { tacx_rx };
         let kind = if ibd.is_some() || tacx_rx.is_some() {
@@ -404,7 +456,7 @@ impl Link {
             DeviceKind::Hr
         } else if csc.is_some() {
             DeviceKind::Cadence
-        } else if obc_buttons.is_some() {
+        } else if obc_buttons.is_some() || click.is_some() {
             // Buttons on a trainer or sensor are used too; only a device with nothing else is a controller.
             DeviceKind::Controller
         } else {
@@ -414,13 +466,14 @@ impl Link {
         diag::event(
             "ble",
             format!(
-                "dev={id} kind={kind:?} using ftms={} tacx_fec={} power={} hr={} csc={} obc={}",
+                "dev={id} kind={kind:?} using ftms={} tacx_fec={} power={} hr={} csc={} obc={} click={}",
                 ibd.is_some(),
                 tacx_rx.is_some(),
                 power.is_some(),
                 hr.is_some(),
                 csc.is_some(),
-                obc_buttons.is_some()
+                obc_buttons.is_some(),
+                click.is_some()
             ),
         );
         for c in [&ibd, &tacx_rx, &power, &hr, &csc].into_iter().flatten() {
@@ -484,6 +537,19 @@ impl Link {
         }
 
         let notifications = p.notifications().await.map_err(err)?;
+        let click = if let Some((side, buttons, sync_rx, sync_tx)) = click {
+            step(STEP_TIMEOUT, "subscribing to Zwift Click V2 buttons", p.subscribe(&buttons)).await?.map_err(|e| format!("Could not subscribe to Zwift Click V2 buttons: {e}"))?;
+            step(STEP_TIMEOUT, "subscribing to Zwift Click V2 responses", p.subscribe(&sync_tx)).await?.map_err(|e| format!("Could not subscribe to Zwift Click V2 activation responses: {e}"))?;
+            for (index, frame) in CLICK_ACTIVATION.into_iter().enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                step(STEP_TIMEOUT, "activating Zwift Click V2", ClickSession::write(p, &sync_rx, frame)).await?.map_err(|e| format!("Could not activate Zwift Click V2: {e}"))?;
+            }
+            Some(ClickSession { buttons: ClickButtons::new(side), sync_rx, acknowledged: false })
+        } else {
+            None
+        };
         let controllable = control.is_some();
         diag::event(
             "ble",
@@ -509,6 +575,7 @@ impl Link {
             wheel: RevCounter::new(1 << 32, 1024.0),
             power_wheel: RevCounter::new(1 << 32, 2048.0),
             buttons: Buttons::default(),
+            click,
         })
     }
 
@@ -550,7 +617,7 @@ impl Link {
             tokio::select! {
                 _ = self.stop_rx.changed() => return true,
                 n = s.notifications.next() => match n {
-                    Some(n) => self.on_notification(&mut s, n),
+                    Some(n) => self.on_notification(&mut s, n).await,
                     None => {
                         diag::event("ble", format!("dev={} dropped: notification stream ended", self.id));
                         return false;
@@ -600,7 +667,7 @@ impl Link {
         }
     }
 
-    fn on_notification(&self, s: &mut Session, n: ValueNotification) {
+    async fn on_notification(&self, s: &mut Session, n: ValueNotification) {
         let v = &n.value;
         let now = now_ms();
         let readings = if n.uuid == uuid_from_u16(CHR_INDOOR_BIKE_DATA) {
@@ -623,6 +690,29 @@ impl Link {
         } else if n.uuid == Uuid::from_u128(CHR_TACX_NOTIFY) {
             // Payload is a whole ANT message: SYNC, len, id, channel, 8-byte page, checksum.
             (v.len() >= 12 && v[0] == 0xa4).then(|| <[u8; 8]>::try_from(&v[4..12]).ok()).flatten().and_then(|page| decode_fec(&page))
+        } else if n.uuid == CLICK_ASYNC || n.uuid == CLICK_SYNC_TX {
+            if let Some(click) = s.click.as_mut() {
+                if n.uuid == CLICK_ASYNC {
+                    for button in click.buttons.update(v) {
+                        self.devices.click_v2_press(&self.id, button);
+                    }
+                }
+                let challenge = n.uuid == CLICK_ASYNC && v.starts_with(&[0xff, 0x03]);
+                let echo = n.uuid == CLICK_SYNC_TX && v.starts_with(b"RideOn");
+                if challenge {
+                    diag::event("ble", format!("dev={} Zwift Click V2 requested an unlock", self.id));
+                }
+                if challenge || (echo && !click.acknowledged) {
+                    // Acknowledge firmware that accepts the local response. A pod that is
+                    // locked still needs Zwift's time-limited, signed unlock.
+                    match step(STEP_TIMEOUT, "acknowledging Zwift Click V2", ClickSession::write(&self.peripheral, &click.sync_rx, &[0xff, 0x04, 0x00])).await {
+                        Ok(Ok(())) => click.acknowledged = true,
+                        Ok(Err(e)) => diag::event("ble", format!("dev={} Zwift Click V2 acknowledgement failed: {e}", self.id)),
+                        Err(_) => diag::event("ble", format!("dev={} Zwift Click V2 acknowledgement timed out after {} s", self.id, STEP_TIMEOUT.as_secs())),
+                    }
+                }
+            }
+            None
         } else if n.uuid == Uuid::from_u128(CHR_OBC_BUTTONS) {
             // Presses are tracked outside a ride too, so a button held when one starts doesn't count as a press.
             let ctx = self.devices.controller_context();

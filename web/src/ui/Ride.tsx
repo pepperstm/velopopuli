@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createClickV2Navigation } from './clickV2'
 import { errorText } from '../bridge'
 import { distUnit, distValue, fmtDist, fmtEle, fmtTime, gradeColor, powerZone, speedUnit, speedValue, zoneColor } from '../core/fmt'
 import { wrapDist, wrapGap, type Route } from '../core/gpx'
@@ -327,7 +328,31 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Handlebar controllers (OpenBikeControl) do what the keys do; the Rust side has picked one action per press.
+  const rideReadyRef = useRef(false)
+  rideReadyRef.current = Boolean(route && init && hud && !hud.finished && !saving && !error)
+  useEffect(
+    () =>
+      api.devices.onClickV2Press(
+        createClickV2Navigation(
+          () => {
+            if (rideReadyRef.current) setLeaving(true)
+          },
+          (action) => {
+            if (!rideReadyRef.current) return
+            if (settingsRef.current.sound.moments && settingsRef.current.sound.volume > 0) sound.tick()
+            if (action === 'shiftHarder') void api.ride.shift(1)
+            else if (action === 'shiftEasier') void api.ride.shift(-1)
+            else if (action === 'lap') void api.ride.lap()
+            else cycleCamera()
+          }
+        )
+      ),
+    // cycleCamera uses the current renderer through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
+
+  // Handlebar controllers do what the keys do; the Rust side has picked one action per press.
   useEffect(
     () =>
       api.ride.onControllerAction((action) => {
@@ -349,10 +374,10 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
   if (error) {
     return (
       <div className="ride-overlay solid">
-        <div className="modal">
+        <div className="modal" data-click-v2-modal>
           <h2>Something went wrong</h2>
           <p>{error}</p>
-          <button className="primary" onClick={onExit}>
+          <button className="primary" data-click-v2-back onClick={onExit}>
             Back to routes
           </button>
         </div>
@@ -651,7 +676,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
           )}
           {leaving && !saving && !hud.finished && (
             <div className="ride-overlay">
-              <div className="modal">
+              <div className="modal" data-click-v2-modal>
                 {hud.samples >= MIN_SAMPLES ? (
                   <>
                     <h2>Long enough to save</h2>
@@ -660,7 +685,9 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
                       <button className="primary" onClick={() => void finish()}>
                         End and save
                       </button>
-                      <button onClick={() => setLeaving(false)}>Keep riding</button>
+                      <button data-click-v2-back onClick={() => setLeaving(false)}>
+                        Keep riding
+                      </button>
                     </div>
                   </>
                 ) : (
@@ -671,7 +698,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
                       {MIN_SAMPLES - hud.samples} second{MIN_SAMPLES - hud.samples === 1 ? '' : 's'} to keep it.
                     </p>
                     <div className="row">
-                      <button className="primary" onClick={() => setLeaving(false)}>
+                      <button className="primary" data-click-v2-back onClick={() => setLeaving(false)}>
                         Keep riding
                       </button>
                       <button className="danger" onClick={onExit}>
@@ -686,7 +713,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
 
           {!leaving && !hud.moving && !saving && !hud.finished && (
             <div className="ride-overlay">
-              <div className="modal">
+              <div className="modal" data-click-v2-modal={hud.noSensors || hud.paused ? '' : undefined}>
                 {hud.noSensors ? (
                   <>
                     <h2>No sensors connected</h2>
@@ -701,7 +728,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
                 ) : hud.paused ? (
                   <>
                     <h2>Paused</h2>
-                    <button className="primary" onClick={togglePause}>
+                    <button className="primary" data-click-v2-back onClick={togglePause}>
                       Resume
                     </button>
                   </>

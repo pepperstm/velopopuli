@@ -205,6 +205,11 @@ impl Devices {
         let _ = self.app.emit("controller:action", action);
     }
 
+    pub fn click_v2_press(&self, id: &str, button: velopopuli_core::devices::zwift_click::Button) {
+        diag::raw("dev", format!("dev={id} Click V2 press {button:?}"));
+        let _ = self.app.emit("controller:click-v2", button);
+    }
+
     pub fn set_ant_status(&self, state: &'static str, message: impl Into<String>) {
         let message = message.into();
         diag::event("ant", format!("stick state={state} {message}"));

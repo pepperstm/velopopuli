@@ -543,6 +543,7 @@ export interface ClimbResult {
 }
 
 /** A handlebar-controller press, already narrowed to one action (see `devices/obc.rs`). */
+export type ClickV2Button = 'left' | 'up' | 'right' | 'down' | 'a' | 'b' | 'y' | 'z' | 'minus' | 'plus'
 export type ControllerAction = 'shiftHarder' | 'shiftEasier' | 'harder' | 'easier' | 'skipStep' | 'pause' | 'resume' | 'lap' | 'camera'
 
 /** Streamed from the simulation about 20 times a second. */

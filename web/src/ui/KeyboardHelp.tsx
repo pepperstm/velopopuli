@@ -20,7 +20,7 @@ export function KeyboardHelp(props: { sections: ShortcutSection[]; onClose: () =
   const controllers = props.sections.some((s) => s.rows.some((r) => r.controller))
   return (
     <div className={props.className ?? 'modal-backdrop'} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal keyboard-help" role="dialog" aria-label="Keyboard shortcuts">
+      <div className="modal keyboard-help" data-click-v2-modal role="dialog" aria-label="Keyboard shortcuts">
         <h2>Keyboard shortcuts</h2>
         <table>
           {props.sections.map((section) => (
@@ -66,7 +66,7 @@ export function KeyboardHelp(props: { sections: ShortcutSection[]; onClose: () =
           .
         </p>
         <div className="row">
-          <button className="primary" onClick={onClose}>
+          <button className="primary" data-click-v2-back onClick={onClose}>
             Close
           </button>
         </div>

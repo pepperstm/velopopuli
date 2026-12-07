@@ -169,10 +169,10 @@ export function RemoteImport(props: { connector: ConnectorEntry; onAdded: (route
 
   return (
     <div className="modal-backdrop remote-import-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal remote-import" role="dialog" aria-label={`Import from ${name}`}>
+      <div className="modal remote-import" data-click-v2-modal role="dialog" aria-label={`Import from ${name}`}>
         <div className="remote-import-head">
           <h2>Import from {name}</h2>
-          <button className="ghost" onClick={onClose} aria-label="Close">
+          <button className="ghost" data-click-v2-back onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>

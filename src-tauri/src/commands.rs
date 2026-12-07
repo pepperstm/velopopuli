@@ -190,8 +190,9 @@ pub fn ble_scan_stop(state: State<AppState>) {
 
 #[tauri::command]
 pub async fn ble_connect(state: State<'_, AppState>, id: String) -> Res<()> {
+    let result = state.ble.connect(state.devices.clone(), &id).await;
     state.ble.scan_stop();
-    state.ble.connect(state.devices.clone(), &id).await
+    result
 }
 
 /// Looks for the remembered Bluetooth sensors that aren't connected, for a few minutes.

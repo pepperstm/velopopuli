@@ -85,7 +85,7 @@ export function RideSetup(props: { route: RouteMeta; room?: string; onCancel: ()
 
   return (
     <div className="ride-overlay solid setup-backdrop">
-      <div className="modal setup">
+      <div className="modal setup" data-click-v2-modal>
         <h2>{route.name}</h2>
         <p className="muted">
           {fmtDist(route.distance, u)} · {route.climbs} climb{route.climbs === 1 ? '' : 's'}
@@ -298,7 +298,9 @@ export function RideSetup(props: { route: RouteMeta; room?: string; onCancel: ()
           >
             Start riding
           </button>
-          <button onClick={props.onCancel}>Cancel</button>
+          <button data-click-v2-back onClick={props.onCancel}>
+            Cancel
+          </button>
         </div>
       </div>
     </div>
