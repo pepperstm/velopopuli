@@ -4,7 +4,7 @@ use velopopuli_core::fit::{encode_fit, fit_crc, FitSample, FitSession};
 use velopopuli_core::gamify::{apply_ride, level_for, RideFacts};
 use velopopuli_core::gpx::{build_route, demo_route, haversine, parse_gpx, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::physics::{step_speed, PhysicsParams};
-use velopopuli_core::ride::{GhostTrace, RideEngine, RideInput, RideOptions, RivalKind};
+use velopopuli_core::ride::{freewheel_grade, GhostTrace, RideEngine, RideInput, RideOptions, RivalKind};
 use velopopuli_core::segments::{Segment, SegmentSource};
 use velopopuli_core::types::{BotSettings, PersonalBest, Profile, Settings};
 use velopopuli_core::world::{align_dem, Dem, Surface, Trail, World, CELLS, CHUNK, FAR_CELLS, TILE, TREE_FLOATS};
@@ -533,6 +533,66 @@ mod ride {
         run(&mut engine, 10, 200.0, &mut clock);
         assert_eq!(engine.distance, d);
         assert_eq!(engine.trainer_grade(&Default::default()), 0.0);
+    }
+
+    #[test]
+    fn stopping_pedalling_is_told_from_a_flywheel_spinning_down() {
+        let input = |power: f64, cadence: Option<f64>| RideInput { power, cadence, hr: None };
+        assert!(input(25.0, Some(0.0)).coasting(), "watts with still cranks are the flywheel");
+        assert!(!input(120.0, Some(0.0)).coasting(), "a cadence sensor that dropped out isn't a stop");
+        assert!(!input(25.0, Some(70.0)).coasting(), "soft pedalling is still pedalling");
+        assert!(input(2.0, None).coasting());
+        assert!(!input(25.0, None).coasting());
+    }
+
+    #[test]
+    fn freewheeling_coasts_downhill_and_ignores_the_flywheel() {
+        // 4 km falling at 6%.
+        let route = Arc::new(build_route("descent", &straight(4000.0, |d| Some(500.0 - d * 0.06))).unwrap());
+        let ride = |freewheel: bool| {
+            let mut s = settings();
+            s.trainer.freewheel = freewheel;
+            let mut engine = RideEngine::new(route.clone(), &s, None);
+            let mut clock = 0;
+            run(&mut engine, 20, 200.0, &mut clock);
+            let pedalled = engine.speed;
+            // The rider stops pedalling; the trainer reports 30 W as its flywheel slows.
+            for _ in 0..100 {
+                clock += 100;
+                engine.tick(0.1, RideInput { power: 30.0, cadence: Some(0.0), hr: None }, clock);
+            }
+            (pedalled, engine)
+        };
+        let (pedalled, coasting) = ride(true);
+        assert!(coasting.freewheeling);
+        assert!(coasting.speed > pedalled, "picks up speed downhill: {pedalled} -> {}", coasting.speed);
+        assert_eq!(coasting.power, 0.0, "the flywheel's watts aren't counted");
+        assert_eq!(coasting.resistance_share(), 0.0);
+
+        let (_, counted) = ride(false);
+        assert!(!counted.freewheeling);
+        assert_eq!(counted.power, 30.0);
+        assert!(counted.speed > coasting.speed, "without freewheel the 30 W still pushes");
+    }
+
+    #[test]
+    fn the_trainer_resistance_comes_back_smoothly() {
+        let mut engine = RideEngine::new(flat(), &settings(), None);
+        let mut clock = 0;
+        run(&mut engine, 10, 200.0, &mut clock);
+        assert_eq!(engine.resistance_share(), 1.0);
+        clock += 100;
+        engine.tick(0.1, RideInput { power: 0.0, cadence: Some(0.0), hr: None }, clock);
+        assert!(engine.freewheeling);
+        assert_eq!(engine.resistance_share(), 0.0);
+        assert_eq!(freewheel_grade(0.05, engine.resistance_share()), 0.0, "no climbing resistance while coasting");
+        assert_eq!(freewheel_grade(-0.04, 0.0), -0.04, "descents pass through");
+        run(&mut engine, 1, 200.0, &mut clock);
+        assert!(!engine.freewheeling);
+        let share = engine.resistance_share();
+        assert!(share > 0.4 && share < 0.6, "half way back after a second: {share}");
+        run(&mut engine, 2, 200.0, &mut clock);
+        assert_eq!(engine.resistance_share(), 1.0);
     }
 
     #[test]

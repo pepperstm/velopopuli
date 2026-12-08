@@ -21,6 +21,38 @@ pub struct RideInput {
     pub hr: Option<f64>,
 }
 
+/// Below this cadence (rpm) the rider has stopped pedalling.
+const COAST_RPM: f64 = 10.0;
+/// With the cranks still, power under this is the trainer's flywheel spinning down, not the rider.
+const SPIN_DOWN_W: f64 = 40.0;
+/// With no cadence reading, power under this means the rider isn't pedalling.
+const COAST_W: f64 = 5.0;
+/// How long the trainer takes to bring the resistance back once the rider pedals again, in seconds.
+pub const FREEWHEEL_RAMP_S: f64 = 2.0;
+
+impl RideInput {
+    /// Whether the rider has stopped pedalling. A cadence reading decides, so a trainer still
+    /// reporting watts as its flywheel slows isn't taken for pedalling; without one, the power does.
+    pub fn coasting(&self) -> bool {
+        match self.cadence {
+            Some(c) if c < COAST_RPM => self.power < SPIN_DOWN_W,
+            Some(_) => false,
+            None => self.power < COAST_W,
+        }
+    }
+}
+
+/// The gradient to send the trainer while freewheeling, or as the rider takes up pedalling
+/// again: `share` (0–1) of any uphill resistance, so the flywheel spins down freely and the
+/// resistance comes back smoothly. Descents are passed on as they are.
+pub fn freewheel_grade(grade: f64, share: f64) -> f64 {
+    if grade > 0.0 {
+        grade * share.clamp(0.0, 1.0)
+    } else {
+        grade
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RivalKind {
@@ -190,6 +222,13 @@ pub struct RideEngine {
     /// Moving time in seconds; the clock stops when the rider does.
     pub elapsed: f64,
     pub moving: bool,
+    /// Rolling along without pedalling (see [`RideInput::coasting`]).
+    pub freewheeling: bool,
+    /// Coast when the rider stops pedalling, ignoring what the trainer reports meanwhile and
+    /// easing its resistance. Set from the trainer settings.
+    pub freewheel: bool,
+    /// Seconds since the rider last stopped pedalling, for easing the resistance back.
+    pedalling_for: f64,
     pub user_paused: bool,
     pub finished: bool,
     pub power: f64,
@@ -304,6 +343,9 @@ impl RideEngine {
             speed: 0.0,
             elapsed: 0.0,
             moving: false,
+            freewheeling: false,
+            freewheel: settings.trainer.freewheel,
+            pedalling_for: 0.0,
             user_paused: false,
             finished: false,
             power: 0.0,
@@ -367,8 +409,18 @@ impl RideEngine {
         self.hr = input.hr;
         if self.finished || self.user_paused {
             self.moving = false;
+            self.freewheeling = false;
             return;
         }
+        let coasting = self.freewheel && input.coasting();
+        if coasting {
+            // Whatever the trainer reports while the cranks are still isn't the rider.
+            self.power = 0.0;
+            self.pedalling_for = 0.0;
+        } else {
+            self.pedalling_for += dt.min(0.25);
+        }
+        let input = RideInput { power: self.power, ..input };
         // Each workout step is a lap of its own.
         if self.workout.is_some() && self.workout_pos().map(|p| p.index) != self.lap_start.workout_step {
             self.mark_lap(LapTrigger::Time);
@@ -377,8 +429,10 @@ impl RideEngine {
         if self.speed < 0.3 && input.power < 5.0 {
             self.speed = 0.0;
             self.moving = false;
+            self.freewheeling = false;
             return;
         }
+        self.freewheeling = coasting;
         // After a stall (sleep, debugger) don't teleport down the road.
         let dt = dt.min(0.25);
         self.moving = true;
@@ -816,6 +870,16 @@ impl RideEngine {
     /// Gradient to send to the trainer: scaled, softened downhill and capped as the settings say.
     /// The gradient to send the trainer. A rough surface's extra rolling resistance is added
     /// as gradient (the same force, `m·g·Δcrr`), since every trainer follows the gradient.
+    /// How much of the uphill resistance the trainer should give (0–1): none while
+    /// freewheeling, then building back up over [`FREEWHEEL_RAMP_S`] once the rider pedals.
+    pub fn resistance_share(&self) -> f64 {
+        if self.freewheel {
+            (self.pedalling_for / FREEWHEEL_RAMP_S).min(1.0)
+        } else {
+            1.0
+        }
+    }
+
     pub fn trainer_grade(&self, trainer: &TrainerSettings) -> f64 {
         if self.finished || self.user_paused {
             0.0

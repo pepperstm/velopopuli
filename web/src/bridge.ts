@@ -188,6 +188,7 @@ export const api = {
         clip: number | null
         shift: number | null
         lap: number | null
+        coast: number | null
         scroll: string | null
         laps: number | null
         route: string | null

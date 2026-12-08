@@ -170,6 +170,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
         for (let i = 0; i < Math.abs(shifts); i++) setTimeout(() => void api.ride.shift(Math.sign(shifts)), 3000 + i * 400)
         // Automated check: press Lap this many seconds in.
         if (smoke?.lap) setTimeout(() => void api.ride.lap(), smoke.lap * 1000)
+        if (smoke?.coast) setTimeout(() => void api.devices.demoNudge(-1000), smoke.coast * 1000)
 
         let latest: { s: RideState; at: number } | null = null
         let received = 0
@@ -204,7 +205,7 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
             world.frame(dt, {
               distance: lapRide && !s.finished ? wrapDist(loaded.total, s.distance + s.speed * ahead) : Math.min(loaded.total, s.distance + s.speed * ahead),
               speed: s.speed,
-              cadence: s.cadence ?? (s.moving && s.power > 20 ? 80 : 0),
+              cadence: s.freewheeling ? 0 : (s.cadence ?? (s.moving && s.power > 20 ? 80 : 0)),
               rivals: s.rivals.map((r) => ({
                 id: r.id,
                 name: r.name,
@@ -435,7 +436,9 @@ export function Ride({ request, onExit, onDevices, onFinish }: Props): React.JSX
                 {Math.round(hud.power)}
               </div>
               <div className="tile-label">
-                watts · {(hud.power / settings.rider.weightKg).toFixed(1)} W/kg · Z{powerZone(hud.power, settings.rider.ftp)}
+                {hud.freewheeling
+                  ? 'watts · freewheeling'
+                  : `watts · ${(hud.power / settings.rider.weightKg).toFixed(1)} W/kg · Z${powerZone(hud.power, settings.rider.ftp)}`}
               </div>
             </div>
             <div className="tile">
