@@ -58,6 +58,10 @@ Press **Overlay** (or `O`) to shrink the ride to a small see-through panel that 
 
 Your speed comes from your power, your weight, the slope and the air, just as outdoors. The trainer's resistance changes how it feels, never how fast you go. That's why your speed can differ from what the trainer's own display says.
 
+### Freewheeling
+
+Stop pedalling and you coast, as outdoors: the bike slows gently on the flat and picks up speed downhill, so a descent is a chance to rest. The power tile says **freewheeling**, and anything the trainer reports while its flywheel spins down isn't counted. The trainer eases off so the flywheel spins down freely, and the resistance comes back over a couple of seconds when you pedal again. It's on by default; turn it off under **Settings → Trainer & physics → Freewheel**. *New in 0.4.0.*
+
 ### The road surface
 
 Cobbles, gravel and dirt are slower than tarmac. You slow down on screen, and the trainer gets harder to match. At the same power you might do 34 km/h on tarmac, 31 on gravel and 29 on cobbles.

@@ -1145,6 +1145,8 @@ pub struct SmokeConfig {
     shift: Option<i32>,
     /// Press Lap this many seconds into the ride (VP_SMOKE_LAP).
     lap: Option<f64>,
+    /// The demo rider stops pedalling this many seconds into the ride (VP_SMOKE_COAST).
+    coast: Option<f64>,
     /// Scroll to the heading with this text before capturing (VP_SMOKE_SCROLL).
     scroll: Option<String>,
     /// Laps to ride on a closed route (VP_SMOKE_LAPS, 0 = until stopped).
@@ -1188,6 +1190,7 @@ pub fn smoke_config() -> Option<SmokeConfig> {
         clip: std::env::var("VP_SMOKE_CLIP").ok().and_then(|v| v.parse().ok()),
         shift: std::env::var("VP_SMOKE_SHIFT").ok().and_then(|v| v.parse().ok()),
         lap: std::env::var("VP_SMOKE_LAP").ok().and_then(|v| v.parse().ok()),
+        coast: std::env::var("VP_SMOKE_COAST").ok().and_then(|v| v.parse().ok()),
         scroll: std::env::var("VP_SMOKE_SCROLL").ok(),
         laps: std::env::var("VP_SMOKE_LAPS").ok().and_then(|v| v.parse().ok()),
         route: std::env::var("VP_SMOKE_ROUTE").ok(),

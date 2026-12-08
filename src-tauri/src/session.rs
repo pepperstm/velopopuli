@@ -16,7 +16,7 @@ use velopopuli_core::fitness::{estimate_ftp, power_curve};
 use velopopuli_core::gamify::{apply_ride, streaks, RideFacts};
 use velopopuli_core::gearing;
 use velopopuli_core::gpx::{build_route, demo_points, demo_route, parse_gpx, Climb, Direction, Route};
-use velopopuli_core::ride::{ClimbResult, LapResult, RideEngine, RideInput, RideOptions, RideProgress, Rival, RivalKind, SegmentLive, SegmentResult};
+use velopopuli_core::ride::{freewheel_grade, ClimbResult, LapResult, RideEngine, RideInput, RideOptions, RideProgress, Rival, RivalKind, SegmentLive, SegmentResult};
 use velopopuli_core::segments::{Segment, SegmentSource};
 use velopopuli_core::types::{PersonalBest, Profile, RideSummary, Settings, TrainerMode};
 use velopopuli_core::workout::{Workout, WorkoutPos};
@@ -175,6 +175,8 @@ struct RideState<'a> {
     ele: f64,
     ascent: f64,
     moving: bool,
+    /// Rolling along without pedalling.
+    freewheeling: bool,
     paused: bool,
     finished: bool,
     has_power: bool,
@@ -744,10 +746,16 @@ fn run(
         let tel = devices.telemetry(trainer.virtual_power);
 
         let mut engine = engine.lock().unwrap();
+        engine.freewheel = trainer.freewheel;
+        let was_freewheeling = engine.freewheeling;
         engine.tick(dt, RideInput { power: tel.power, cadence: tel.cadence, hr: tel.hr }, now_ms());
+        // The resistance eases off as soon as the rider stops pedalling, and comes back in steps.
+        let share = engine.resistance_share();
+        let easing = engine.freewheeling != was_freewheeling || (engine.moving && share > 0.0 && share < 1.0);
 
-        // Once a second, and straight away (but no more than four times a second) after a shift.
-        if now - commanded >= Duration::from_secs(1) || (engine.gear_shifted && now - commanded >= Duration::from_millis(250)) {
+        // Once a second, and straight away (but no more than four times a second) after a shift
+        // or while freewheeling starts and ends.
+        if now - commanded >= Duration::from_secs(1) || ((engine.gear_shifted || easing) && now - commanded >= Duration::from_millis(250)) {
             commanded = now;
             engine.gear_shifted = false;
             let workout_target = engine.workout_target().filter(|_| trainer.workout_erg && !engine.user_paused);
@@ -764,6 +772,8 @@ fn run(
                     let list = gearing::gears(&gear_set);
                     let grade =
                         if list.is_empty() { grade } else { gearing::effective_grade(&gear_set, &list, engine.gear.min(list.len() - 1), engine.speed, &gearing::Load { grade, crr, cw, mass }) };
+                    // Freewheeling: the flywheel spins down freely, as the cranks would outdoors.
+                    let grade = freewheel_grade(grade, engine.resistance_share());
                     TrainerCommand::Simulation { grade, crr, cw }
                 }
             };
@@ -786,7 +796,7 @@ fn run(
             crate::diag::event(
                 "ride",
                 format!(
-                    "t={:.0} power={} cad={} spd={:.1} dist={:.0} grade={:.1} surface={}{} has_power={} cmd={} gear={gear_note} devices={}",
+                    "t={:.0} power={} cad={} spd={:.1} dist={:.0} grade={:.1} surface={}{}{} has_power={} cmd={} gear={gear_note} devices={}",
                     engine.elapsed,
                     if tel.has_power { format!("{:.0}", tel.power) } else { "-".into() },
                     f(tel.cadence),
@@ -795,6 +805,7 @@ fn run(
                     engine.pos.grade * 100.0,
                     engine.surface().name(),
                     engine.trail().map(|t| format!(" trail={}", t.name())).unwrap_or_default(),
+                    if engine.freewheeling { " freewheeling" } else { "" },
                     tel.has_power,
                     match cmd {
                         TrainerCommand::Simulation { grade, .. } => format!("sim:{:.1}%", grade * 100.0),
@@ -852,7 +863,7 @@ fn run(
             });
             // With virtual gears and no cadence sensor, the gear and speed say what the cadence is.
             let (cadence, cadence_estimated) = match (tel.cadence, &gear) {
-                (None, Some(g)) if engine.moving => (Some(gearing::cadence(engine.speed, gear_list[g.index].ratio, gear_set.wheel_mm)), true),
+                (None, Some(g)) if engine.moving && !engine.freewheeling => (Some(gearing::cadence(engine.speed, gear_list[g.index].ratio, gear_set.wheel_mm)), true),
                 (c, _) => (c, false),
             };
             let state = RideState {
@@ -861,7 +872,8 @@ fn run(
                 lap_result: engine.last_lap.as_ref().filter(|_| show_lap),
                 ridden: engine.ridden,
                 speed: engine.speed,
-                power: tel.power,
+                // What the ride counts: nothing while freewheeling, whatever the trainer says.
+                power: if engine.freewheeling { 0.0 } else { tel.power },
                 hr: tel.hr,
                 cadence,
                 cadence_estimated,
@@ -873,6 +885,7 @@ fn run(
                 ele: engine.pos.ele,
                 ascent: engine.ascent,
                 moving: engine.moving,
+                freewheeling: engine.freewheeling,
                 paused: engine.user_paused,
                 finished: engine.finished,
                 has_power: tel.has_power,

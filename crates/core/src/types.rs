@@ -117,11 +117,13 @@ pub struct TrainerSettings {
     pub downhill: f64,
     /// Hold workout targets in ERG mode (otherwise targets are shown and the gradient applies).
     pub workout_erg: bool,
+    /// Coast when the rider stops pedalling, as a bike freewheels outdoors.
+    pub freewheel: bool,
 }
 
 impl Default for TrainerSettings {
     fn default() -> Self {
-        Self { difficulty: 0.75, mode: TrainerMode::Sim, erg_watts: 150.0, virtual_power: false, max_grade: 0.15, downhill: 0.5, workout_erg: true }
+        Self { difficulty: 0.75, mode: TrainerMode::Sim, erg_watts: 150.0, virtual_power: false, max_grade: 0.15, downhill: 0.5, workout_erg: true, freewheel: true }
     }
 }
 
