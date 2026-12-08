@@ -16,7 +16,7 @@
 - **Target power in your rides.** In ERG and workouts, the `.FIT` file now records the power the trainer was asked to hold, so sites like Intervals.icu and GoldenCheetah can show it next to the power you rode. Thanks to david-uhlig for adding it.
 - **Steep climbs.** On a very steep climb at low power, the rider now crawls up slowly instead of stalling at 0 km/h. Thanks to david-uhlig for reporting it.
 - **AppImage updates.** On Linux, the AppImage can be updated with AppImageUpdate, which downloads only what has changed.
-- **Trainers that stop answering.** A trainer that went quiet part-way through connecting, often one still holding on to the app from moments before, could leave the app waiting for 25 seconds and then give up. Each step now has a time limit, the app tries again by itself, and if the controls still don't answer the trainer is kept for its power and cadence. Thanks to ciampo77 for the logs.
+- **Trainers that stop answering.** A trainer that went quiet or turned down a request part-way through connecting, often one still holding on to the app from moments before, made the app give up, sometimes after waiting 25 seconds. Each step now has a time limit, the app tries again by itself, and if the controls still don't answer the trainer is kept for its power and cadence. Thanks to ciampo77 for the logs.
 - **The group-ride relay on Docker.** Host group rides on a home server, a NAS or a Raspberry Pi with one command: `docker run -d --restart unless-stopped -p 47800:47800 ghcr.io/pepperstm/velopopuli-relay` (on a release candidate, add `:next` to the end). See [Group rides and self-hosting](https://github.com/pepperstm/velopopuli/wiki/Group-rides-and-self-hosting#running-a-relay-with-docker) in the wiki.
 
 ## Download

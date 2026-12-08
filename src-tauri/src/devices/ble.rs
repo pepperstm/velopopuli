@@ -102,6 +102,9 @@ struct Stalled(&'static str);
 
 enum OpenError {
     Stalled(&'static str),
+    /// The device turned a request down part-way through; it usually accepts it the next time
+    /// (a KICKR CORE on Linux answered a subscription with ATT error 0x0e once, #142).
+    Refused(String),
     Failed(String),
 }
 
@@ -344,8 +347,8 @@ struct Link {
 
 impl Link {
     /// Connects, discovers what the device is, and subscribes to its measurements. A device that
-    /// stops answering part-way is disconnected and tried once more: a trainer still holding on
-    /// to a connection from moments before usually answers the second time.
+    /// stops answering or turns a subscription down part-way is disconnected and tried once more:
+    /// a trainer still holding on to a connection from moments before usually answers the second time.
     async fn open(&mut self) -> Result<Session, String> {
         let mut tries = 1;
         loop {
@@ -353,6 +356,15 @@ impl Link {
             match self.open_once(last).await {
                 Ok(session) => return Ok(session),
                 Err(OpenError::Failed(e)) => return Err(e),
+                Err(OpenError::Refused(e)) => {
+                    diag::event("ble", format!("dev={} {e} ({tries} of {OPEN_TRIES})", self.id));
+                    let _ = self.peripheral.disconnect().await;
+                    if last {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tries += 1;
+                }
                 Err(OpenError::Stalled(what)) => {
                     diag::event("ble", format!("dev={} stopped answering while {what} ({tries} of {OPEN_TRIES})", self.id));
                     let _ = self.peripheral.disconnect().await;
@@ -426,7 +438,7 @@ impl Link {
         for c in [&ibd, &tacx_rx, &power, &hr, &csc].into_iter().flatten() {
             if let Err(e) = step(STEP_TIMEOUT, "subscribing to its measurements", p.subscribe(c)).await? {
                 diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
-                return Err(format!("Could not subscribe to measurements: {e}").into());
+                return Err(OpenError::Refused(format!("Could not subscribe to measurements: {e}")));
             }
         }
 
