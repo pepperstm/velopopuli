@@ -60,6 +60,49 @@ mod bluetooth {
         let down = ftms_simulation(-0.03, 0.004, 0.5);
         assert_eq!(i16::from_le_bytes([down[3], down[4]]), -300);
     }
+
+    #[test]
+    fn wahoo_control_commands() {
+        assert_eq!(wahoo_target_power(250.0), [0x42, 0xfa, 0x00]);
+        // 85 kg, crr 0.004, cw 0.51 kg/m
+        assert_eq!(wahoo_sim_mode(85.0, 0.004, 0.51), [0x43, 0x34, 0x21, 40, 0, 0xfe, 0x01]);
+        assert_eq!(wahoo_sim_grade(0.0), [0x46, 0x00, 0x80]);
+        assert_eq!(wahoo_sim_grade(0.05), [0x46, 0x66, 0x86]);
+        assert_eq!(wahoo_sim_grade(-0.05), [0x46, 0x9a, 0x79]);
+        assert_eq!(wahoo_sim_grade(1.0), [0x46, 0xff, 0xff]);
+        assert_eq!(wahoo_sim_grade(-1.0), [0x46, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn wahoo_replies() {
+        // Captured from a KICKR SNAP, firmware 2.3.63: unlock, simulation, +2%, 100 W.
+        for reply in [&[0x01, 0x20, 0x02][..], &[0x01, 0x43, 0x01, 0x00], &[0x01, 0x46, 0x01, 0x00, 0x8f, 0x82], &[0x01, 0x42, 0x01, 0x00, 0x64, 0x00]] {
+            assert_eq!(wahoo_refused(reply), None);
+        }
+        assert_eq!(wahoo_refused(&[0x01, 0x46, 0x02]), Some(0x46));
+        assert_eq!(wahoo_refused(&[]), None);
+    }
+
+    #[test]
+    fn wahoo_control_sends_only_what_changed() {
+        let mut c = WahooControl::default();
+        let sim = |grade| TrainerCommand::Simulation { grade, crr: 0.004, cw: 0.2 };
+        let ops = |p: Vec<Vec<u8>>| p.iter().map(|b| b[0]).collect::<Vec<_>>();
+
+        assert!(c.packets(TrainerCommand::UserConfig { rider_kg: 70.0, bike_kg: 9.0 }).is_empty());
+        assert_eq!(c.packets(sim(0.01)), [wahoo_sim_mode(79.0, 0.004, 0.2).to_vec(), wahoo_sim_grade(0.01).to_vec()]);
+        assert!(c.packets(sim(0.01)).is_empty());
+        assert_eq!(ops(c.packets(sim(0.02))), [0x46]);
+
+        assert_eq!(ops(c.packets(TrainerCommand::TargetPower(200.0))), [0x42]);
+        assert!(c.packets(TrainerCommand::TargetPower(200.0)).is_empty());
+        // Back from ERG, simulation has to be set up again even at the same gradient.
+        assert_eq!(ops(c.packets(sim(0.02))), [0x43, 0x46]);
+
+        // A new connection starts over, with the same rider.
+        c.reset();
+        assert_eq!(c.packets(sim(0.02))[0], wahoo_sim_mode(79.0, 0.004, 0.2));
+    }
 }
 
 mod ant_framing {
