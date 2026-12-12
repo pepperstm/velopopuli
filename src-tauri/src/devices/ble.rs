@@ -298,7 +298,7 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
         return Ok(());
     }
 
-    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx };
+    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx, wahoo: WahooControl::default() };
     let first = match tokio::time::timeout(OPEN_TIMEOUT, link.open()).await {
         Ok(Ok(session)) => session,
         Ok(Err(e)) => {
@@ -335,6 +335,19 @@ struct Session {
 enum Dialect {
     Ftms,
     TacxFec,
+    Wahoo,
+}
+
+/// Writes to a Wahoo trainer, which refuses a write while it is still busy with the last one.
+async fn write_retrying(p: &Peripheral, ch: &Characteristic, packet: &[u8], write_type: WriteType) -> btleplug::Result<()> {
+    let mut tries = 1;
+    loop {
+        match p.write(ch, packet, write_type).await {
+            Err(_) if tries < 4 => tokio::time::sleep(Duration::from_millis(100)).await,
+            done => return done,
+        }
+        tries += 1;
+    }
 }
 
 struct Link {
@@ -343,6 +356,8 @@ struct Link {
     id: String,
     control_rx: mpsc::UnboundedReceiver<TrainerCommand>,
     stop_rx: watch::Receiver<bool>,
+    /// What a trainer on Wahoo's own control was last told.
+    wahoo: WahooControl,
 }
 
 impl Link {
@@ -401,6 +416,7 @@ impl Link {
         let tacx_rx = find(Uuid::from_u128(SVC_TACX_FEC), Uuid::from_u128(CHR_TACX_NOTIFY));
         let tacx_tx = find(Uuid::from_u128(SVC_TACX_FEC), Uuid::from_u128(CHR_TACX_WRITE));
         let power = find(uuid_from_u16(SVC_CYCLING_POWER), uuid_from_u16(CHR_CYCLING_POWER));
+        let wahoo_cp = find(uuid_from_u16(SVC_CYCLING_POWER), Uuid::from_u128(CHR_WAHOO_CONTROL));
         let hr = find(uuid_from_u16(SVC_HEART_RATE), uuid_from_u16(CHR_HEART_RATE));
         let csc = find(uuid_from_u16(SVC_CSC), uuid_from_u16(CHR_CSC));
         let obc_buttons = find(Uuid::from_u128(SVC_OBC), Uuid::from_u128(CHR_OBC_BUTTONS));
@@ -408,7 +424,9 @@ impl Link {
 
         // Tacx's FE-C tunnel is only used when the trainer has no standard FTMS service.
         let tacx_rx = if ibd.is_some() { None } else { tacx_rx };
-        let kind = if ibd.is_some() || tacx_rx.is_some() {
+        // Likewise Wahoo's own control, which newer KICKRs offer next to FTMS.
+        let wahoo_cp = if ibd.is_some() || tacx_rx.is_some() { None } else { wahoo_cp };
+        let kind = if ibd.is_some() || tacx_rx.is_some() || wahoo_cp.is_some() {
             DeviceKind::Trainer
         } else if power.is_some() {
             DeviceKind::Power
@@ -426,9 +444,10 @@ impl Link {
         diag::event(
             "ble",
             format!(
-                "dev={id} kind={kind:?} using ftms={} tacx_fec={} power={} hr={} csc={} obc={}",
+                "dev={id} kind={kind:?} using ftms={} tacx_fec={} wahoo={} power={} hr={} csc={} obc={}",
                 ibd.is_some(),
                 tacx_rx.is_some(),
+                wahoo_cp.is_some(),
                 power.is_some(),
                 hr.is_some(),
                 csc.is_some(),
@@ -465,6 +484,21 @@ impl Link {
             }
         } else if let (Some(tx), true) = (&tacx_tx, tacx_rx.is_some()) {
             control = Some((tx.clone(), Dialect::TacxFec));
+        } else if let Some(cp) = &wahoo_cp {
+            self.wahoo.reset();
+            // It answers by indication too, so subscribe before any write.
+            let ready = async {
+                if let Err(e) = step(STEP_TIMEOUT, "subscribing to the trainer controls", p.subscribe(cp)).await? {
+                    return Ok(Err(e));
+                }
+                step(STEP_TIMEOUT, "asking for control of the trainer", write_retrying(p, cp, &WAHOO_UNLOCK, WriteType::WithResponse)).await
+            };
+            match ready.await {
+                Ok(Ok(())) => control = Some((cp.clone(), Dialect::Wahoo)),
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} Wahoo control failed: {e}")),
+                Err(Stalled(what)) if last => diag::event("ble", format!("dev={id} stopped answering while {what}; using it for measurements only")),
+                Err(stalled) => return Err(stalled.into()),
+            }
         }
 
         // A trainer or sensor whose buttons fail is still worth keeping for its measurements.
@@ -505,6 +539,7 @@ impl Link {
                 match &control {
                     Some((c, Dialect::Ftms)) => format!("ftms via {}", short_uuid(&c.uuid)),
                     Some((c, Dialect::TacxFec)) => format!("tacx-fec via {}", short_uuid(&c.uuid)),
+                    Some((c, Dialect::Wahoo)) => format!("wahoo via {}", short_uuid(&c.uuid)),
                     None => "none".into(),
                 }
             ),
@@ -592,7 +627,7 @@ impl Link {
         }
     }
 
-    async fn write(&self, control: &Option<(Characteristic, Dialect)>, cmd: TrainerCommand) {
+    async fn write(&mut self, control: &Option<(Characteristic, Dialect)>, cmd: TrainerCommand) {
         let Some((ch, dialect)) = control else { return };
         let write_type = if ch.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
         let packets: Vec<Vec<u8>> = match (dialect, cmd) {
@@ -601,18 +636,29 @@ impl Link {
             (Dialect::Ftms, TrainerCommand::UserConfig { .. }) => vec![],
             // Each FE-C page travels as a whole ANT "acknowledged data" message on channel 5.
             (Dialect::TacxFec, cmd) => fec_pages(cmd).into_iter().map(|page| encode_message(msg::ACKNOWLEDGED_DATA, &[&[5u8][..], &page[..]].concat())).collect(),
+            (Dialect::Wahoo, cmd) => self.wahoo.packets(cmd),
         };
         for packet in packets {
             // An unanswered write would hold up the measurements too, so it gets a time limit.
-            match step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, &packet, write_type)).await {
+            let sent = match dialect {
+                Dialect::Wahoo => step(STEP_TIMEOUT, "sending a command", write_retrying(&self.peripheral, ch, &packet, write_type)).await,
+                _ => step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, &packet, write_type)).await,
+            };
+            let delivered = matches!(sent, Ok(Ok(())));
+            match sent {
                 Ok(Ok(())) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
                 Ok(Err(e)) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
                 Err(_) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: no answer after {} s", self.id, short_uuid(&ch.uuid), diag::hex(&packet), STEP_TIMEOUT.as_secs())),
             }
+            if *dialect == Dialect::Wahoo && !delivered {
+                // The trainer is out of step: send the next command in full.
+                self.wahoo.reset();
+                break;
+            }
         }
     }
 
-    fn on_notification(&self, s: &mut Session, n: ValueNotification) {
+    fn on_notification(&mut self, s: &mut Session, n: ValueNotification) {
         let v = &n.value;
         let now = now_ms();
         let readings = if n.uuid == uuid_from_u16(CHR_INDOOR_BIKE_DATA) {
@@ -635,6 +681,13 @@ impl Link {
         } else if n.uuid == Uuid::from_u128(CHR_TACX_NOTIFY) {
             // Payload is a whole ANT message: SYNC, len, id, channel, 8-byte page, checksum.
             (v.len() >= 12 && v[0] == 0xa4).then(|| <[u8; 8]>::try_from(&v[4..12]).ok()).flatten().and_then(|page| decode_fec(&page))
+        } else if n.uuid == Uuid::from_u128(CHR_WAHOO_CONTROL) {
+            if let Some(op) = wahoo_refused(v) {
+                diag::event("ble", format!("dev={} refused Wahoo command {op:02x}: {}", self.id, diag::hex(v)));
+                // Send the next command in full, not just what changed.
+                self.wahoo.reset();
+            }
+            None
         } else if n.uuid == Uuid::from_u128(CHR_OBC_BUTTONS) {
             // Presses are tracked outside a ride too, so a button held when one starts doesn't count as a press.
             let ctx = self.devices.controller_context();

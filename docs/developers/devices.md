@@ -37,7 +37,7 @@ Each device is a `DeviceInfo`: `id`, `name`, `transport` (Ble, Ant, Sim), `kind`
 
 | Found | Kind | Used for |
 |---|---|---|
-| FTMS Indoor Bike Data (0x2AD2), or Tacx FE-C | Trainer | Power, cadence, speed; commands |
+| FTMS Indoor Bike Data (0x2AD2), or Tacx FE-C, or Wahoo's control (a026e005-…) | Trainer | Power, cadence, speed; commands |
 | Cycling Power Measurement (0x2A63) | Power | Power, and cadence from crank revolutions |
 | Heart Rate Measurement (0x2A37) | Hr | Heart rate |
 | CSC Measurement (0x2A5B) | Cadence or Speed | Crank or wheel revolutions |
@@ -53,6 +53,7 @@ Buttons on a trainer or sensor are used too; only a device with nothing else is 
   
   If taking control fails (some spin bikes are read-only FTMS), the device is still used for its power and cadence.
 - **Tacx FE-C over Bluetooth** (older Tacx trainers without FTMS): ANT+ FE-C pages, each wrapped as a whole ANT acknowledged-data message, written to Tacx's own service (6e40fec1-…). It's only used when there's no FTMS. Pages: 49 (target power, in 0.25 W), 50 (wind resistance), 51 (gradient and Crr), 55 (rider and bike mass).
+- **Wahoo's own control** (KICKR SNAP, and KICKRs from before FTMS): the characteristic a026e005-… inside the Cycling Power service, only used when there's neither FTMS nor Tacx FE-C. Subscribe (it answers by indication), then unlock (0x20 ee fc). Then 0x42 (target power, watts), 0x43 (simulation: mass in 0.01 kg, Crr in 0.0001, Cw in 0.001 kg/m) and 0x46 (gradient, 0 to 65535 for -100% to +100%). `WahooControl` sends only what changed, and a refused write is retried, because these trainers refuse writes while busy. Readings come from Cycling Power Measurement.
 
 With detailed logging on (the default), every write and every notification goes to the diagnostics log with its bytes (`ble:tx`, `ble:rx`). A failed write is logged either way.
 
