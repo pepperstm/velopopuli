@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::fit::{FitSample, FitSession};
+use crate::fit::{FitLap, FitSample, FitSession, FitWorkout, FitWorkoutStep, LapTrigger};
 use crate::fitness::power_curve;
 use crate::gpx::{Climb, Route, RoutePos};
 use crate::physics::{step_speed, wind_coefficient, PhysicsParams};
@@ -19,6 +19,38 @@ pub struct RideInput {
     pub power: f64,
     pub cadence: Option<f64>,
     pub hr: Option<f64>,
+}
+
+/// Below this cadence (rpm) the rider has stopped pedalling.
+const COAST_RPM: f64 = 10.0;
+/// With the cranks still, power under this is the trainer's flywheel spinning down, not the rider.
+const SPIN_DOWN_W: f64 = 40.0;
+/// With no cadence reading, power under this means the rider isn't pedalling.
+const COAST_W: f64 = 5.0;
+/// How long the trainer takes to bring the resistance back once the rider pedals again, in seconds.
+pub const FREEWHEEL_RAMP_S: f64 = 2.0;
+
+impl RideInput {
+    /// Whether the rider has stopped pedalling. A cadence reading decides, so a trainer still
+    /// reporting watts as its flywheel slows isn't taken for pedalling; without one, the power does.
+    pub fn coasting(&self) -> bool {
+        match self.cadence {
+            Some(c) if c < COAST_RPM => self.power < SPIN_DOWN_W,
+            Some(_) => false,
+            None => self.power < COAST_W,
+        }
+    }
+}
+
+/// The gradient to send the trainer while freewheeling, or as the rider takes up pedalling
+/// again: `share` (0–1) of any uphill resistance, so the flywheel spins down freely and the
+/// resistance comes back smoothly. Descents are passed on as they are.
+pub fn freewheel_grade(grade: f64, share: f64) -> f64 {
+    if grade > 0.0 {
+        grade * share.clamp(0.0, 1.0)
+    } else {
+        grade
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -111,6 +143,67 @@ pub struct ClimbResult {
     pub previous_best: Option<f64>,
 }
 
+/// Where a lap starts or ends in the recorded ride.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LapMark {
+    sample: usize,
+    elapsed: f64,
+    ridden: f64,
+    ascent: f64,
+    descent: f64,
+    /// The workout step being ridden at this point.
+    workout_step: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LapDone {
+    start: LapMark,
+    end: LapMark,
+    trigger: LapTrigger,
+}
+
+/// A lap just finished, for the ride screen.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LapResult {
+    /// From 1.
+    pub number: usize,
+    /// The rider pressed Lap (rather than a workout step or a loop ending it).
+    pub manual: bool,
+    pub time_s: f64,
+    pub distance_m: f64,
+    pub avg_power: f64,
+    pub avg_hr: Option<f64>,
+}
+
+/// A ride so far, saved now and then so a ride cut short (a crash, a power cut) can be carried
+/// on or saved. The running totals aren't kept: they're worked out again from the samples.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RideProgress {
+    pub distance: f64,
+    pub lap: u32,
+    pub ridden: f64,
+    pub elapsed: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub finished: bool,
+    pub samples: Vec<FitSample>,
+    pub climb_times: BTreeMap<usize, f64>,
+    climbs_done: BTreeSet<usize>,
+    pub new_segment_bests: BTreeMap<String, SegmentBest>,
+    laps_done: Vec<LapDone>,
+    lap_start: Option<LapMark>,
+    pub workout_time: f64,
+    pub intensity: f64,
+    pub gear: usize,
+    /// Where each pace rider was, by id.
+    bots: BTreeMap<String, f64>,
+}
+
+/// A manual lap shorter than this is ignored, so a double press doesn't make an empty lap.
+const MIN_MANUAL_LAP_S: usize = 3;
+
 const BOT_NAMES: [&str; 5] = ["Tempo Tom", "Steady Sam", "Punchy Pia", "Diesel Dana", "Rocket Ro"];
 const BOT_COLORS: [u32; 5] = [0x4aa3ff, 0xffb347, 0xc56bff, 0x4ddb8a, 0xff6b9a];
 
@@ -129,6 +222,13 @@ pub struct RideEngine {
     /// Moving time in seconds; the clock stops when the rider does.
     pub elapsed: f64,
     pub moving: bool,
+    /// Rolling along without pedalling (see [`RideInput::coasting`]).
+    pub freewheeling: bool,
+    /// Coast when the rider stops pedalling, ignoring what the trainer reports meanwhile and
+    /// easing its resistance. Set from the trainer settings.
+    pub freewheel: bool,
+    /// Seconds since the rider last stopped pedalling, for easing the resistance back.
+    pedalling_for: f64,
     pub user_paused: bool,
     pub finished: bool,
     pub power: f64,
@@ -163,6 +263,12 @@ pub struct RideEngine {
     seg_state: Vec<SegState>,
     /// Climbs already timed on this lap.
     climbs_done: BTreeSet<usize>,
+    /// Laps finished so far: by the Lap button, a workout step ending, or a loop's line.
+    laps_done: Vec<LapDone>,
+    /// Where the lap being ridden started.
+    lap_start: LapMark,
+    /// The last lap finished, for the ride screen.
+    pub last_lap: Option<LapResult>,
 
     params: PhysicsParams,
     /// The road surface at each route sample; empty means tarmac all the way.
@@ -226,6 +332,7 @@ impl RideEngine {
             }
         }
         let pos = route.sample_at(0.0);
+        let first_step = options.workout.as_ref().and_then(|w| w.at(0.0)).map(|p| p.index);
         Self {
             route,
             pb,
@@ -236,6 +343,9 @@ impl RideEngine {
             speed: 0.0,
             elapsed: 0.0,
             moving: false,
+            freewheeling: false,
+            freewheel: settings.trainer.freewheel,
+            pedalling_for: 0.0,
             user_paused: false,
             finished: false,
             power: 0.0,
@@ -253,6 +363,9 @@ impl RideEngine {
             last_climb_result: None,
             seg_state: vec![SegState::Waiting; options.segments.len()],
             climbs_done: BTreeSet::new(),
+            laps_done: Vec::new(),
+            lap_start: LapMark { sample: 0, elapsed: 0.0, ridden: 0.0, ascent: 0.0, descent: 0.0, workout_step: first_step },
+            last_lap: None,
             segments: options.segments,
             segment_bests: options.segment_bests,
             new_segment_bests: BTreeMap::new(),
@@ -296,14 +409,30 @@ impl RideEngine {
         self.hr = input.hr;
         if self.finished || self.user_paused {
             self.moving = false;
+            self.freewheeling = false;
             return;
+        }
+        let coasting = self.freewheel && input.coasting();
+        if coasting {
+            // Whatever the trainer reports while the cranks are still isn't the rider.
+            self.power = 0.0;
+            self.pedalling_for = 0.0;
+        } else {
+            self.pedalling_for += dt.min(0.25);
+        }
+        let input = RideInput { power: self.power, ..input };
+        // Each workout step is a lap of its own.
+        if self.workout.is_some() && self.workout_pos().map(|p| p.index) != self.lap_start.workout_step {
+            self.mark_lap(LapTrigger::Time);
         }
         // Hold the bike still until the rider pedals, even if the start points downhill.
         if self.speed < 0.3 && input.power < 5.0 {
             self.speed = 0.0;
             self.moving = false;
+            self.freewheeling = false;
             return;
         }
+        self.freewheeling = coasting;
         // After a stall (sleep, debugger) don't teleport down the road.
         let dt = dt.min(0.25);
         self.moving = true;
@@ -326,6 +455,7 @@ impl RideEngine {
                 self.track_climbs();
                 self.track_segments();
                 self.distance = overshoot;
+                self.mark_lap(LapTrigger::PositionLap);
                 self.lap += 1;
                 self.climbs_done.clear();
                 self.climb_index = None;
@@ -412,30 +542,36 @@ impl RideEngine {
         // FIT timestamps must strictly increase even if two samples land in one wall-clock second.
         let time = (self.last_sample_time + 1000).max(wall_ms / 1000 * 1000);
         self.last_sample_time = time;
-        let power = self.power.round();
-        self.samples.push(FitSample {
+        let sample = FitSample {
             time,
             lat: self.pos.lat,
             lon: self.pos.lon,
             ele: self.pos.ele,
             dist: self.ridden,
             speed: self.speed,
-            power,
+            power: self.power.round(),
             hr: self.hr,
             cadence: self.cadence,
             target_power: self.target_power,
-        });
-        self.trace.push(self.ridden);
+        };
+        self.count(sample);
+    }
+
+    /// Adds a sample to the ride and its running totals.
+    fn count(&mut self, sample: FitSample) {
+        let (power, hr, cadence) = (sample.power, sample.hr, sample.cadence);
+        self.trace.push(sample.dist);
+        self.samples.push(sample);
         self.n += 1;
         self.sum_power += power;
         self.joules += power;
         self.max_power = self.max_power.max(power);
-        if let Some(hr) = self.hr.filter(|h| *h > 0.0) {
+        if let Some(hr) = hr.filter(|h| *h > 0.0) {
             self.sum_hr += hr;
             self.n_hr += 1;
             self.max_hr = self.max_hr.max(hr);
         }
-        if let Some(cad) = self.cadence.filter(|c| *c > 0.0) {
+        if let Some(cad) = cadence.filter(|c| *c > 0.0) {
             self.sum_cad += cad;
             self.n_cad += 1;
             self.max_cad = self.max_cad.max(cad);
@@ -555,6 +691,145 @@ impl RideEngine {
         }
     }
 
+    /// The rider pressed Lap: ends the lap being ridden without ending the ride. Returns false
+    /// when the lap so far is too short to keep.
+    pub fn lap(&mut self) -> bool {
+        self.mark_lap(LapTrigger::Manual)
+    }
+
+    /// How many laps have been finished.
+    pub fn laps_finished(&self) -> usize {
+        self.laps_done.len()
+    }
+
+    /// The ride so far, to save as a checkpoint.
+    pub fn progress(&self) -> RideProgress {
+        RideProgress {
+            distance: self.distance,
+            lap: self.lap,
+            ridden: self.ridden,
+            elapsed: self.elapsed,
+            ascent: self.ascent,
+            descent: self.descent,
+            finished: self.finished,
+            samples: self.samples.clone(),
+            climb_times: self.climb_times.clone(),
+            climbs_done: self.climbs_done.clone(),
+            new_segment_bests: self.new_segment_bests.clone(),
+            laps_done: self.laps_done.clone(),
+            lap_start: Some(self.lap_start),
+            workout_time: self.workout_time,
+            intensity: self.intensity,
+            gear: self.gear,
+            bots: self.rivals.iter().filter(|r| r.kind == RivalKind::Bot).map(|r| (r.id.clone(), r.distance)).collect(),
+        }
+    }
+
+    /// Carries on from a checkpoint, on a freshly set-up engine for the same route. The clock and
+    /// the file carry on where they stopped; the gap reads like a pause.
+    pub fn resume(&mut self, p: RideProgress) {
+        let total = self.route.total;
+        let last = p.samples.len();
+        // Leave out anything that doesn't fit this route any more (it was edited, say).
+        let fits = |m: &LapMark| m.sample <= last;
+        self.distance = p.distance.clamp(0.0, total);
+        self.lap = p.lap.max(1);
+        self.ridden = p.ridden.max(0.0);
+        self.elapsed = p.elapsed.max(0.0);
+        self.ascent = p.ascent;
+        self.descent = p.descent;
+        self.finished = p.finished;
+        self.pos = self.route.sample_at(self.distance);
+        let climbs = self.route.climbs.len();
+        self.climb_times = p.climb_times.into_iter().filter(|(i, _)| *i < climbs).collect();
+        self.climbs_done = p.climbs_done.into_iter().filter(|i| *i < climbs).collect();
+        // A climb half ridden can't be timed fairly any more.
+        for (i, c) in self.route.climbs.iter().enumerate() {
+            if self.distance > c.start && self.distance < c.end {
+                self.climbs_done.insert(i);
+            }
+        }
+        self.climb_index = None;
+        // Segments already finished stay finished; one half ridden isn't timed.
+        self.seg_state = self.segments.iter().map(|s| if self.distance > s.start { SegState::Done } else { SegState::Waiting }).collect();
+        self.new_segment_bests = p.new_segment_bests;
+        self.laps_done = p.laps_done.into_iter().filter(|l| fits(&l.start) && fits(&l.end)).collect();
+        if let Some(start) = p.lap_start.filter(fits) {
+            self.lap_start = start;
+        }
+        if self.workout.is_some() {
+            self.workout_time = p.workout_time.max(0.0);
+        }
+        if p.intensity > 0.0 {
+            self.intensity = p.intensity;
+        }
+        self.gear = p.gear;
+        for r in self.rivals.iter_mut().filter(|r| r.kind == RivalKind::Bot) {
+            if let Some(d) = p.bots.get(&r.id) {
+                r.distance = d.clamp(0.0, total);
+            }
+        }
+        // The running totals, from the samples.
+        self.samples.clear();
+        self.trace = vec![0.0];
+        for s in p.samples {
+            self.max_speed = self.max_speed.max(s.speed);
+            self.count(s);
+        }
+        self.last_sample_time = self.samples.last().map_or(0, |s| s.time);
+        self.acc = 0.0;
+        self.speed = 0.0;
+    }
+
+    fn mark_here(&self) -> LapMark {
+        LapMark { sample: self.samples.len(), elapsed: self.elapsed, ridden: self.ridden, ascent: self.ascent, descent: self.descent, workout_step: self.workout_pos().map(|p| p.index) }
+    }
+
+    /// Ends the lap being ridden and starts the next one here.
+    fn mark_lap(&mut self, trigger: LapTrigger) -> bool {
+        let here = self.mark_here();
+        let start = self.lap_start;
+        let min = if trigger == LapTrigger::Manual { MIN_MANUAL_LAP_S } else { 1 };
+        if here.sample < start.sample + min {
+            // Nothing ridden since the last lap (a step skipped straight away): this lap
+            // carries on, but belongs to the step the rider is on now.
+            self.lap_start.workout_step = here.workout_step;
+            return false;
+        }
+        let ridden = &self.samples[start.sample..here.sample];
+        let hr: Vec<f64> = ridden.iter().filter_map(|p| p.hr).filter(|h| *h > 0.0).collect();
+        self.laps_done.push(LapDone { start, end: here, trigger });
+        self.last_lap = Some(LapResult {
+            number: self.laps_done.len(),
+            manual: trigger == LapTrigger::Manual,
+            time_s: here.elapsed - start.elapsed,
+            distance_m: here.ridden - start.ridden,
+            avg_power: ridden.iter().map(|p| p.power).sum::<f64>() / ridden.len() as f64,
+            avg_hr: (!hr.is_empty()).then(|| hr.iter().sum::<f64>() / hr.len() as f64),
+        });
+        self.lap_start = here;
+        true
+    }
+
+    /// The ride's laps for the FIT file: the finished ones, then the one ridden at the end.
+    fn fit_laps(&self) -> Vec<FitLap> {
+        let lap = |start: LapMark, end: LapMark, trigger| FitLap {
+            samples: start.sample..end.sample,
+            timer_s: end.elapsed - start.elapsed,
+            distance_m: end.ridden - start.ridden,
+            ascent_m: end.ascent - start.ascent,
+            descent_m: end.descent - start.descent,
+            trigger,
+            workout_step: start.workout_step,
+        };
+        let mut laps: Vec<FitLap> = self.laps_done.iter().map(|l| lap(l.start, l.end, l.trigger)).collect();
+        let here = self.mark_here();
+        if laps.is_empty() || here.sample > self.lap_start.sample {
+            laps.push(lap(self.lap_start, here, LapTrigger::SessionEnd));
+        }
+        laps
+    }
+
     /// Whether this ride goes round a loop for laps.
     pub fn lap_ride(&self) -> bool {
         self.laps.is_some()
@@ -595,6 +870,16 @@ impl RideEngine {
     /// Gradient to send to the trainer: scaled, softened downhill and capped as the settings say.
     /// The gradient to send the trainer. A rough surface's extra rolling resistance is added
     /// as gradient (the same force, `m·g·Δcrr`), since every trainer follows the gradient.
+    /// How much of the uphill resistance the trainer should give (0–1): none while
+    /// freewheeling, then building back up over [`FREEWHEEL_RAMP_S`] once the rider pedals.
+    pub fn resistance_share(&self) -> f64 {
+        if self.freewheel {
+            (self.pedalling_for / FREEWHEEL_RAMP_S).min(1.0)
+        } else {
+            1.0
+        }
+    }
+
     pub fn trainer_grade(&self, trainer: &TrainerSettings) -> f64 {
         if self.finished || self.user_paused {
             0.0
@@ -718,8 +1003,22 @@ impl RideEngine {
             max_speed: self.max_speed,
             kj: self.kj(),
             utc_offset_s,
+            laps: self.fit_laps(),
+            workout: self.workout.as_ref().map(|w| FitWorkout { name: w.name.clone(), steps: w.steps.iter().map(fit_step).collect() }),
         }
     }
+}
+
+/// A workout step for the FIT file, named for what it asks of the rider.
+fn fit_step(step: &crate::workout::Step) -> FitWorkoutStep {
+    let pct = |f: f64| (f * 100.0).round();
+    let (name, power_pct) = match step.kind {
+        StepKind::Power if (step.from - step.to).abs() < 0.005 => (format!("{}% FTP", pct(step.from)), Some((pct(step.from), pct(step.to)))),
+        StepKind::Power => (format!("Ramp {}-{}% FTP", pct(step.from), pct(step.to)), Some((pct(step.from.min(step.to)), pct(step.from.max(step.to))))),
+        StepKind::Free => ("Free ride".to_string(), None),
+        StepKind::Max => ("Max effort".to_string(), None),
+    };
+    FitWorkoutStep { name, duration_s: step.duration_s, power_pct }
 }
 
 /// A recorded trace's distance at `t` seconds, interpolated.

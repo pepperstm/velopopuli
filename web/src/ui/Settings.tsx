@@ -611,6 +611,12 @@ export function SettingsScreen(): React.JSX.Element {
           onChange={(v) => physics({ roadSurfaces: v })}
         />
         <Toggle
+          label="Freewheel"
+          hint="Stop pedalling and the bike coasts, picking up speed downhill, while the trainer eases off so the flywheel spins down freely. The resistance comes back smoothly when you pedal again."
+          value={settings.trainer.freewheel}
+          onChange={(v) => trainer({ freewheel: v })}
+        />
+        <Toggle
           label="Estimate power from a speed sensor"
           hint="For basic (non-smart) trainers with no power meter. Uses a typical fluid-trainer curve, so treat the watts as approximate."
           value={settings.trainer.virtualPower}

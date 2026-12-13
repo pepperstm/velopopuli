@@ -8,6 +8,7 @@ pub const VERSION: &str = match option_env!("VP_RELEASE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+mod checkpoint;
 mod commands;
 mod connectors;
 mod devices;
@@ -26,6 +27,7 @@ mod smart;
 mod snapshot;
 mod store;
 mod terrain;
+mod webgl;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -99,6 +101,10 @@ fn main() {
                 http,
                 rides_lock: Mutex::new(()),
             });
+            // Some older macOS web views keep WebGL 2 switched off (#93); the 3D view needs it.
+            if let Some(window) = app.get_webview_window("main") {
+                webgl::ensure_webgl2(&window);
+            }
             // Reconnect the sensors from last time: the ANT+ stick if it was on, and the
             // Bluetooth sensors connected before, as they wake up.
             let handle = app.handle().clone();
@@ -152,6 +158,12 @@ fn main() {
             commands::ride_update_settings,
             commands::ride_intensity,
             commands::ride_skip_step,
+            commands::ride_lap,
+            commands::connector_planned_workouts,
+            commands::workout_import_connector,
+            commands::ride_checkpoint,
+            commands::ride_checkpoint_save,
+            commands::ride_checkpoint_discard,
             commands::ride_shift,
             commands::gears_preview,
             commands::segments_fetch,

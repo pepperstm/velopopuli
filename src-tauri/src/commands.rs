@@ -18,7 +18,7 @@ use crate::connectors::{self, ConnectorInfo, ConnectorStatus, Ctx, RideSearch, U
 use crate::devices::DevicesSnapshot;
 use crate::library::{self, GhostMeta, WorkoutMeta};
 use crate::session::{load_route, local_day, RideInit, RideRequest, Session, DEMO_ROUTE_ID};
-use crate::{geo, group, now_ms, photos, secrets, smart, AppState};
+use crate::{checkpoint, geo, group, now_ms, photos, secrets, session, smart, AppState};
 use velopopuli_core::fitness::{estimate_ftp, training_load, FtpEstimate, LoadDay, CURVE_DURATIONS};
 use velopopuli_core::gamify::{streaks, Streaks};
 use velopopuli_core::segments::{place_segment, Segment, SegmentSource};
@@ -269,7 +269,14 @@ pub async fn ride_start(app: AppHandle, state: State<'_, AppState>, request: Rid
     if let Some(old) = state.session.lock().unwrap().take() {
         old.halt();
     }
-    let (session, init) = Session::start(&app, &state.store, &state.http, state.devices.clone(), state.demo.clone(), &request).await?;
+    // Carrying on a ride cut short: its own request, and where it got to.
+    let (request, progress) = if request.resume {
+        let saved = checkpoint::load(&state.store).ok_or("That ride can't be carried on any more.")?;
+        (saved.request, Some(saved.progress))
+    } else {
+        (request, None)
+    };
+    let (session, init) = Session::start(&app, &state.store, &state.http, state.devices.clone(), state.demo.clone(), &request, progress).await?;
     *state.session.lock().unwrap() = Some(session);
     Ok(init)
 }
@@ -408,6 +415,12 @@ pub fn ride_shift(state: State<AppState>, delta: i32) -> Res<()> {
 }
 
 #[tauri::command]
+pub fn ride_lap(state: State<AppState>) -> Res<()> {
+    state.current_session()?.lap();
+    Ok(())
+}
+
+#[tauri::command]
 pub fn ride_skip_step(state: State<AppState>) -> Res<()> {
     state.current_session()?.skip_step();
     Ok(())
@@ -429,6 +442,31 @@ pub async fn ride_finish(app: AppHandle, state: State<'_, AppState>) -> Res<Opti
     leave_overlay(&app, &state);
     let Some(session) = state.session.lock().unwrap().take() else { return Ok(None) };
     session.finish(&state.store)
+}
+
+/// A ride cut short by the app quitting, if there is one to carry on or save.
+#[tauri::command]
+pub fn ride_checkpoint(state: State<AppState>) -> Option<checkpoint::CheckpointInfo> {
+    checkpoint::info(&state.store)
+}
+
+/// Saves a ride cut short as it was, as if it had been ended there.
+#[tauri::command]
+pub async fn ride_checkpoint_save(app: AppHandle, state: State<'_, AppState>) -> Res<Option<RideSummary>> {
+    let saved = checkpoint::load(&state.store).ok_or("That ride is no longer there to save.")?;
+    let prepared = Session::prepare(&app, &state.store, &state.http, &saved.request).await?;
+    let mut engine = prepared.engine;
+    engine.resume(saved.progress);
+    let group = saved.request.group_room.as_deref().is_some_and(|r| !r.trim().is_empty());
+    let summary = session::save_ride(&state.store, &engine, &prepared.settings, &prepared.ride_key, group, &prepared.imported_ghosts)?;
+    checkpoint::clear(&state.store);
+    Ok(summary)
+}
+
+/// Throws away a ride cut short.
+#[tauri::command]
+pub fn ride_checkpoint_discard(state: State<AppState>) {
+    checkpoint::clear(&state.store);
 }
 
 #[tauri::command]
@@ -534,6 +572,8 @@ pub struct ConnectorEntry {
     lists_routes: bool,
     /// The routes page can import one of the rider's rides on this service as a route.
     imports_routes: bool,
+    /// The Workouts screen can list the workouts planned on this service's training calendar.
+    plans_workouts: bool,
 }
 
 /// Every connector with its description and current state, for the settings and upload UI.
@@ -549,8 +589,32 @@ pub fn connectors_list(state: State<AppState>) -> Vec<ConnectorEntry> {
             finds_segments: c.finds_segments(),
             lists_routes: c.lists_routes(),
             imports_routes: c.imports_routes(),
+            plans_workouts: c.plans_workouts(),
         })
         .collect()
+}
+
+/// How many days ahead of today to list planned workouts for.
+const PLANNED_DAYS: u32 = 14;
+
+/// The workouts planned on a connector's training calendar, each marked if it's already in the library.
+#[tauri::command]
+pub async fn connector_planned_workouts(state: State<'_, AppState>, id: String) -> Res<Vec<connectors::PlannedWorkout>> {
+    let ctx = state.connector_ctx();
+    let mut planned = connectors::get(&id)?.planned_workouts(&ctx, PLANNED_DAYS).await?;
+    for w in &mut planned {
+        w.added = library::workout_from(&state.store, &format!("{id}:{}", w.id)).is_some();
+    }
+    Ok(planned)
+}
+
+/// Adds a workout planned on a connector to the library, replacing it if it was added before. Returns its name.
+#[tauri::command]
+pub async fn workout_import_connector(state: State<'_, AppState>, id: String, workout_id: String) -> Res<String> {
+    let ctx = state.connector_ctx();
+    let (file_name, text) = connectors::get(&id)?.planned_workout_file(&ctx, &workout_id).await?;
+    let ftp = state.store.get::<Settings>("settings").unwrap_or_default().rider.ftp;
+    library::import_workout_from(&state.store, &format!("{id}:{workout_id}"), &file_name, &text, ftp)
 }
 
 /// Every ride the rider has on a connector, for picking one to import as a route.
@@ -1080,6 +1144,10 @@ pub struct SmokeConfig {
     clip: Option<f64>,
     /// Virtual gears to shift during the ride (VP_SMOKE_SHIFT, negative = easier).
     shift: Option<i32>,
+    /// Press Lap this many seconds into the ride (VP_SMOKE_LAP).
+    lap: Option<f64>,
+    /// The demo rider stops pedalling this many seconds into the ride (VP_SMOKE_COAST).
+    coast: Option<f64>,
     /// Scroll to the heading with this text before capturing (VP_SMOKE_SCROLL).
     scroll: Option<String>,
     /// Laps to ride on a closed route (VP_SMOKE_LAPS, 0 = until stopped).
@@ -1090,6 +1158,10 @@ pub struct SmokeConfig {
     plan: Option<String>,
     /// Switch the ride to overlay mode a few seconds in (VP_SMOKE_OVERLAY).
     overlay: bool,
+    /// Carry on the ride in the checkpoint instead of starting one (VP_SMOKE_RESUME).
+    resume: bool,
+    /// Ride the route this way: `reverse` or `outAndBack` (VP_SMOKE_DIRECTION).
+    direction: Option<String>,
 }
 
 /// Automated check only: saves window frame `index` as `<name>.frames/NNNN.png`, for demo clips.
@@ -1118,11 +1190,15 @@ pub fn smoke_config() -> Option<SmokeConfig> {
         ghosts: std::env::var("VP_SMOKE_GHOSTS").ok().map(|v| v.split(',').map(str::to_string).collect()),
         clip: std::env::var("VP_SMOKE_CLIP").ok().and_then(|v| v.parse().ok()),
         shift: std::env::var("VP_SMOKE_SHIFT").ok().and_then(|v| v.parse().ok()),
+        lap: std::env::var("VP_SMOKE_LAP").ok().and_then(|v| v.parse().ok()),
+        coast: std::env::var("VP_SMOKE_COAST").ok().and_then(|v| v.parse().ok()),
         scroll: std::env::var("VP_SMOKE_SCROLL").ok(),
         laps: std::env::var("VP_SMOKE_LAPS").ok().and_then(|v| v.parse().ok()),
         route: std::env::var("VP_SMOKE_ROUTE").ok(),
         plan: std::env::var("VP_SMOKE_PLAN").ok(),
         overlay: std::env::var_os("VP_SMOKE_OVERLAY").is_some(),
+        resume: std::env::var_os("VP_SMOKE_RESUME").is_some(),
+        direction: std::env::var("VP_SMOKE_DIRECTION").ok(),
     })
 }
 

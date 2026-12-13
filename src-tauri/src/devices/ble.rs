@@ -69,8 +69,6 @@ impl Radio {
     }
 }
 
-/// How long one connection may take, including looking again when a discovery comes back short.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(40);
 /// How many times to connect and look before giving up on a discovery that comes back short.
 const DISCOVERY_TRIES: u32 = 3;
 
@@ -121,6 +119,52 @@ fn sensor_services() -> [Uuid; 6] {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// How long one connection may take, including a second try when the device stops answering
+/// and looking again when a discovery comes back short.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(40);
+/// How long finding a device's services may take before the link counts as stuck.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long each step of setting a device up (a subscription, a write) may take before the
+/// link counts as stuck. They take well under a second when the device answers.
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many times to connect to a device that stops answering part-way through.
+const OPEN_TRIES: u32 = 2;
+
+/// A step the device never answered, named for the log and the message shown.
+struct Stalled(&'static str);
+
+enum OpenError {
+    Stalled(&'static str),
+    /// The device turned a request down part-way through; it usually accepts it the next time
+    /// (a KICKR CORE on Linux answered a subscription with ATT error 0x0e once, #142).
+    Refused(String),
+    Failed(String),
+}
+
+impl From<Stalled> for OpenError {
+    fn from(s: Stalled) -> Self {
+        OpenError::Stalled(s.0)
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(e: String) -> Self {
+        OpenError::Failed(e)
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(e: &str) -> Self {
+        OpenError::Failed(e.into())
+    }
+}
+
+/// Runs one Bluetooth step with a time limit. The operating system waits for ever on a device
+/// that has stopped answering (seen with an Elite Direto X on macOS, #138), so give up on it.
+async fn step<T>(limit: Duration, what: &'static str, fut: impl std::future::Future<Output = Result<T, btleplug::Error>>) -> Result<Result<T, btleplug::Error>, Stalled> {
+    tokio::time::timeout(limit, fut).await.map_err(|_| Stalled(what))
 }
 
 impl Ble {
@@ -344,8 +388,41 @@ struct Link {
 }
 
 impl Link {
-    /// Connects, discovers what the device is, and subscribes to its measurements.
+    /// Connects, discovers what the device is, and subscribes to its measurements. A device that
+    /// stops answering or turns a subscription down part-way is disconnected and tried once more:
+    /// a trainer still holding on to a connection from moments before usually answers the second time.
     async fn open(&mut self) -> Result<Session, String> {
+        let mut tries = 1;
+        loop {
+            let last = tries == OPEN_TRIES;
+            match self.open_once(last).await {
+                Ok(session) => return Ok(session),
+                Err(OpenError::Failed(e)) => return Err(e),
+                Err(OpenError::Refused(e)) => {
+                    diag::event("ble", format!("dev={} {e} ({tries} of {OPEN_TRIES})", self.id));
+                    let _ = self.peripheral.disconnect().await;
+                    if last {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tries += 1;
+                }
+                Err(OpenError::Stalled(what)) => {
+                    diag::event("ble", format!("dev={} stopped answering while {what} ({tries} of {OPEN_TRIES})", self.id));
+                    let _ = self.peripheral.disconnect().await;
+                    if last {
+                        return Err(format!("The sensor stopped answering while {what}. Turn it off and on again, then try again."));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tries += 1;
+                }
+            }
+        }
+    }
+
+    /// One try at [`Link::open`]. On the `last` try, a trainer whose controls stop answering is
+    /// kept for its measurements rather than lost altogether.
+    async fn open_once(&mut self, last: bool) -> Result<Session, OpenError> {
         let p = &self.peripheral;
         let id = self.id.clone();
         let started = std::time::Instant::now();
@@ -357,7 +434,7 @@ impl Link {
         // while another app on the computer is connected to it. Connect again and look again.
         let mut tries = 1;
         let chars = loop {
-            p.discover_services().await.map_err(err)?;
+            step(DISCOVER_TIMEOUT, "finding its services", p.discover_services()).await?.map_err(err)?;
             let mut found = Vec::new();
             for s in p.services() {
                 let list: Vec<String> = s.characteristics.iter().map(|c| format!("{}({})", short_uuid(&c.uuid), props(c.properties))).collect();
@@ -366,7 +443,7 @@ impl Link {
             }
             let Some(why) = incomplete(&found, self.expect) else { break p.characteristics() };
             if tries >= DISCOVERY_TRIES {
-                return Err(format!("The sensor connected, but {why}. Another app on this computer may be connected to it: close other cycling apps, then try again."));
+                return Err(format!("The sensor connected, but {why}. Another app on this computer may be connected to it: close other cycling apps, then try again.").into());
             }
             diag::event("ble", format!("dev={id} {why}; connecting again ({tries} of {DISCOVERY_TRIES})"));
             let _ = p.disconnect().await;
@@ -419,9 +496,9 @@ impl Link {
             ),
         );
         for c in [&ibd, &tacx_rx, &power, &hr, &csc].into_iter().flatten() {
-            if let Err(e) = p.subscribe(c).await {
+            if let Err(e) = step(STEP_TIMEOUT, "subscribing to its measurements", p.subscribe(c)).await? {
                 diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
-                return Err(format!("Could not subscribe to measurements: {e}"));
+                return Err(OpenError::Refused(format!("Could not subscribe to measurements: {e}")));
             }
         }
 
@@ -429,16 +506,22 @@ impl Link {
         if let (Some(cp), true) = (&ftms_cp, ibd.is_some()) {
             // The control point answers by indication; it must be subscribed before any write.
             let ready = async {
-                p.subscribe(cp).await?;
-                p.write(cp, &FTMS_REQUEST_CONTROL, WriteType::WithResponse).await?;
+                if let Err(e) = step(STEP_TIMEOUT, "subscribing to the trainer controls", p.subscribe(cp)).await? {
+                    return Ok(Err(e));
+                }
+                if let Err(e) = step(STEP_TIMEOUT, "asking for control of the trainer", p.write(cp, &FTMS_REQUEST_CONTROL, WriteType::WithResponse)).await? {
+                    return Ok(Err(e));
+                }
                 // Some trainers reject "start" when already started; that is fine.
-                let _ = p.write(cp, &FTMS_START, WriteType::WithResponse).await;
-                Ok::<_, btleplug::Error>(())
+                let _ = step(STEP_TIMEOUT, "starting the trainer", p.write(cp, &FTMS_START, WriteType::WithResponse)).await?;
+                Ok::<_, Stalled>(Ok(()))
             };
             match ready.await {
-                Ok(()) => control = Some((cp.clone(), Dialect::Ftms)),
+                Ok(Ok(())) => control = Some((cp.clone(), Dialect::Ftms)),
                 // Read-only FTMS (some spin bikes): still useful as a power/cadence source.
-                Err(e) => diag::event("ble", format!("dev={id} FTMS control failed: {e}")),
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} FTMS control failed: {e}")),
+                Err(Stalled(what)) if last => diag::event("ble", format!("dev={id} stopped answering while {what}; using it for measurements only")),
+                Err(stalled) => return Err(stalled.into()),
             }
         } else if let (Some(tx), true) = (&tacx_tx, tacx_rx.is_some()) {
             control = Some((tx.clone(), Dialect::TacxFec));
@@ -446,11 +529,16 @@ impl Link {
 
         // A trainer or sensor whose buttons fail is still worth keeping for its measurements.
         let obc_buttons = match &obc_buttons {
-            Some(c) => match p.subscribe(c).await {
-                Ok(()) => obc_buttons,
-                Err(e) if kind == DeviceKind::Controller => return Err(format!("Could not subscribe to the buttons: {e}")),
-                Err(e) => {
+            Some(c) => match step(STEP_TIMEOUT, "subscribing to its buttons", p.subscribe(c)).await {
+                Ok(Ok(())) => obc_buttons,
+                Err(stalled) if kind == DeviceKind::Controller => return Err(stalled.into()),
+                Ok(Err(e)) if kind == DeviceKind::Controller => return Err(format!("Could not subscribe to the buttons: {e}").into()),
+                Ok(Err(e)) => {
                     diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
+                    None
+                }
+                Err(Stalled(what)) => {
+                    diag::event("ble", format!("dev={id} stopped answering while {what}; carrying on without them"));
                     None
                 }
             },
@@ -460,8 +548,10 @@ impl Link {
         if let (Some(c), true) = (&obc_app_info, obc_buttons.is_some()) {
             let info = obc::app_info("velopopuli", crate::VERSION);
             let write_type = if c.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
-            if let Err(e) = p.write(c, &info, write_type).await {
-                diag::event("ble", format!("dev={id} OpenBikeControl app info failed: {e}"));
+            match step(STEP_TIMEOUT, "telling the controller about the app", p.write(c, &info, write_type)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} OpenBikeControl app info failed: {e}")),
+                Err(Stalled(what)) => diag::event("ble", format!("dev={id} stopped answering while {what}; carrying on")),
             }
         }
 
@@ -573,9 +663,11 @@ impl Link {
             (Dialect::TacxFec, cmd) => fec_pages(cmd).into_iter().map(|page| encode_message(msg::ACKNOWLEDGED_DATA, &[&[5u8][..], &page[..]].concat())).collect(),
         };
         for packet in packets {
-            match self.peripheral.write(ch, &packet, write_type).await {
-                Ok(()) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
-                Err(e) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
+            // An unanswered write would hold up the measurements too, so it gets a time limit.
+            match step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, &packet, write_type)).await {
+                Ok(Ok(())) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
+                Ok(Err(e)) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
+                Err(_) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: no answer after {} s", self.id, short_uuid(&ch.uuid), diag::hex(&packet), STEP_TIMEOUT.as_secs())),
             }
         }
     }
@@ -646,6 +738,16 @@ fn props(p: CharPropFlags) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_the_device_never_answers_is_given_up_on() {
+        tauri::async_runtime::block_on(async {
+            let stuck = step(Duration::from_millis(50), "asking for control of the trainer", std::future::pending::<Result<(), btleplug::Error>>()).await;
+            assert!(matches!(stuck, Err(Stalled("asking for control of the trainer"))));
+            let answered = step(Duration::from_millis(50), "starting the trainer", async { Ok::<_, btleplug::Error>(7) }).await;
+            assert!(matches!(answered, Ok(Ok(7))));
+        });
+    }
 
     fn svc(id: u16, chars: &[u16]) -> (Uuid, Vec<Uuid>) {
         (uuid_from_u16(id), chars.iter().map(|&c| uuid_from_u16(c)).collect())

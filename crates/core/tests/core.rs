@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use velopopuli_core::fit::{encode_fit, fit_crc, FitSample, FitSession};
 use velopopuli_core::gamify::{apply_ride, level_for, RideFacts};
-use velopopuli_core::gpx::{build_route, demo_route, parse_gpx, RawPoint, Route, M_PER_DEG};
+use velopopuli_core::gpx::{build_route, demo_route, haversine, parse_gpx, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::physics::{step_speed, PhysicsParams};
-use velopopuli_core::ride::{GhostTrace, RideEngine, RideInput, RideOptions, RivalKind};
+use velopopuli_core::ride::{freewheel_grade, GhostTrace, RideEngine, RideInput, RideOptions, RivalKind};
 use velopopuli_core::segments::{Segment, SegmentSource};
 use velopopuli_core::types::{BotSettings, PersonalBest, Profile, Settings};
 use velopopuli_core::world::{align_dem, Dem, Surface, Trail, World, CELLS, CHUNK, FAR_CELLS, TILE, TREE_FLOATS};
@@ -25,6 +25,32 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
 
 mod gpx {
     use super::*;
+
+    #[test]
+    fn a_route_can_be_ridden_reversed_or_out_and_back() {
+        use velopopuli_core::gpx::Direction;
+        // Flat for a kilometre, then a kilometre's climb at 6%.
+        let points = straight(2000.0, |d| Some(100.0 + (d - 1000.0).max(0.0) * 0.06));
+        let forward = build_route("Col", &Direction::Forward.apply(&points)).unwrap();
+        let reverse = build_route("Col", &Direction::Reverse.apply(&points)).unwrap();
+        let both = build_route("Col", &Direction::OutAndBack.apply(&points)).unwrap();
+
+        assert!(close(reverse.total, forward.total, 1.0));
+        assert!(close(reverse.ascent, forward.descent, 2.0) && close(reverse.descent, forward.ascent, 2.0), "the climb is a descent the other way");
+        assert_eq!(forward.climbs.len(), 1);
+        assert!(reverse.climbs.is_empty());
+        assert!(close(reverse.sample_at(0.0).ele, forward.sample_at(forward.total).ele, 1.0));
+        assert!(reverse.sample_at(100.0).grade < -0.05);
+
+        // Rounding the turn at the far end cuts it a little short.
+        assert!(close(both.total, 2.0 * forward.total, 30.0), "{} vs {}", both.total, forward.total);
+        assert!(close(both.ascent, forward.ascent, 3.0) && close(both.descent, forward.ascent, 3.0));
+        let (start, end) = (both.sample_at(0.0), both.sample_at(both.total));
+        assert!(haversine(start.lat, start.lon, end.lat, end.lon) < 15.0, "it finishes where it started");
+        assert!(both.closed, "so it can be ridden for laps, like a loop");
+        assert_eq!(both.climbs.len(), 1, "the climb is on the way out; the way back goes down it");
+        assert!(both.climbs[0].end <= forward.total + 10.0);
+    }
 
     #[test]
     fn parses_track_points_elevation_and_name() {
@@ -510,6 +536,66 @@ mod ride {
     }
 
     #[test]
+    fn stopping_pedalling_is_told_from_a_flywheel_spinning_down() {
+        let input = |power: f64, cadence: Option<f64>| RideInput { power, cadence, hr: None };
+        assert!(input(25.0, Some(0.0)).coasting(), "watts with still cranks are the flywheel");
+        assert!(!input(120.0, Some(0.0)).coasting(), "a cadence sensor that dropped out isn't a stop");
+        assert!(!input(25.0, Some(70.0)).coasting(), "soft pedalling is still pedalling");
+        assert!(input(2.0, None).coasting());
+        assert!(!input(25.0, None).coasting());
+    }
+
+    #[test]
+    fn freewheeling_coasts_downhill_and_ignores_the_flywheel() {
+        // 4 km falling at 6%.
+        let route = Arc::new(build_route("descent", &straight(4000.0, |d| Some(500.0 - d * 0.06))).unwrap());
+        let ride = |freewheel: bool| {
+            let mut s = settings();
+            s.trainer.freewheel = freewheel;
+            let mut engine = RideEngine::new(route.clone(), &s, None);
+            let mut clock = 0;
+            run(&mut engine, 20, 200.0, &mut clock);
+            let pedalled = engine.speed;
+            // The rider stops pedalling; the trainer reports 30 W as its flywheel slows.
+            for _ in 0..100 {
+                clock += 100;
+                engine.tick(0.1, RideInput { power: 30.0, cadence: Some(0.0), hr: None }, clock);
+            }
+            (pedalled, engine)
+        };
+        let (pedalled, coasting) = ride(true);
+        assert!(coasting.freewheeling);
+        assert!(coasting.speed > pedalled, "picks up speed downhill: {pedalled} -> {}", coasting.speed);
+        assert_eq!(coasting.power, 0.0, "the flywheel's watts aren't counted");
+        assert_eq!(coasting.resistance_share(), 0.0);
+
+        let (_, counted) = ride(false);
+        assert!(!counted.freewheeling);
+        assert_eq!(counted.power, 30.0);
+        assert!(counted.speed > coasting.speed, "without freewheel the 30 W still pushes");
+    }
+
+    #[test]
+    fn the_trainer_resistance_comes_back_smoothly() {
+        let mut engine = RideEngine::new(flat(), &settings(), None);
+        let mut clock = 0;
+        run(&mut engine, 10, 200.0, &mut clock);
+        assert_eq!(engine.resistance_share(), 1.0);
+        clock += 100;
+        engine.tick(0.1, RideInput { power: 0.0, cadence: Some(0.0), hr: None }, clock);
+        assert!(engine.freewheeling);
+        assert_eq!(engine.resistance_share(), 0.0);
+        assert_eq!(freewheel_grade(0.05, engine.resistance_share()), 0.0, "no climbing resistance while coasting");
+        assert_eq!(freewheel_grade(-0.04, 0.0), -0.04, "descents pass through");
+        run(&mut engine, 1, 200.0, &mut clock);
+        assert!(!engine.freewheeling);
+        let share = engine.resistance_share();
+        assert!(share > 0.4 && share < 0.6, "half way back after a second: {share}");
+        run(&mut engine, 2, 200.0, &mut clock);
+        assert_eq!(engine.resistance_share(), 1.0);
+    }
+
+    #[test]
     fn rough_surfaces_roll_heavier_on_screen_and_on_the_trainer() {
         let route = flat();
         let ride = |surface: Surface, feel: bool| {
@@ -592,6 +678,175 @@ mod ride {
         assert_eq!(engine.surface(), Surface::Cobbles);
         engine.set_surfaces(Vec::new());
         assert_eq!(engine.surface(), Surface::Asphalt);
+    }
+
+    mod laps {
+        use super::*;
+        use velopopuli_core::workout::{Step, StepKind, Workout};
+
+        type Records = Vec<fitparser::FitDataRecord>;
+
+        fn decode(engine: &RideEngine) -> Records {
+            fitparser::from_bytes(&encode_fit(&engine.samples, &engine.session(0, 0))).expect("valid FIT file")
+        }
+
+        fn of(records: &Records, kind: fitparser::profile::MesgNum) -> Vec<&fitparser::FitDataRecord> {
+            records.iter().filter(|r| r.kind() == kind).collect()
+        }
+
+        fn field(r: &fitparser::FitDataRecord, name: &str) -> Option<String> {
+            r.fields().iter().find(|f| f.name() == name).map(|f| f.value().to_string())
+        }
+
+        fn num(r: &fitparser::FitDataRecord, name: &str) -> f64 {
+            field(r, name).unwrap_or_else(|| panic!("missing {name}")).parse().unwrap()
+        }
+
+        #[test]
+        fn the_lap_button_splits_the_ride_into_laps_in_the_fit_file() {
+            let mut clock = 1_700_000_000_000;
+            let mut engine = RideEngine::new(flat(), &settings(), None);
+            run(&mut engine, 60, 200.0, &mut clock);
+            assert!(engine.lap());
+            assert!(!engine.lap(), "a second press straight away makes no empty lap");
+            run(&mut engine, 30, 300.0, &mut clock);
+            assert!(engine.lap());
+            let last = engine.last_lap.clone().unwrap();
+            assert_eq!((last.number, last.manual), (2, true));
+            assert!(close(last.avg_power, 300.0, 1e-6) && close(last.time_s, 30.0, 0.2));
+            assert_eq!(last.avg_hr, Some(150.0));
+            run(&mut engine, 20, 250.0, &mut clock);
+            assert_eq!(engine.laps_finished(), 2);
+
+            let records = decode(&engine);
+            let laps = of(&records, fitparser::profile::MesgNum::Lap);
+            assert_eq!(laps.len(), 3);
+            let triggers: Vec<_> = laps.iter().map(|l| field(l, "lap_trigger").unwrap()).collect();
+            assert_eq!(triggers, ["manual", "manual", "session_end"]);
+            let powers: Vec<f64> = laps.iter().map(|l| num(l, "avg_power")).collect();
+            assert_eq!(powers, [200.0, 300.0, 250.0]);
+            // The laps add up to the ride.
+            let timer: f64 = laps.iter().map(|l| num(l, "total_timer_time")).sum();
+            assert!(close(timer, engine.elapsed, 0.01));
+            let distance: f64 = laps.iter().map(|l| num(l, "total_distance")).sum();
+            assert!(close(distance, engine.ridden, 0.1));
+            assert!(laps.windows(2).all(|w| field(w[0], "timestamp") == field(w[1], "start_time")), "each lap starts where the last ended");
+            assert_eq!(num(of(&records, fitparser::profile::MesgNum::Session)[0], "num_laps"), 3.0);
+            assert!(of(&records, fitparser::profile::MesgNum::Workout).is_empty());
+        }
+
+        #[test]
+        fn each_workout_step_is_its_own_lap_and_names_its_step() {
+            let step = |kind, duration_s, from, to| Step { kind, duration_s, from, to, cadence: None };
+            let workout = Workout {
+                id: "w".into(),
+                name: "Tempo blocks".into(),
+                description: String::new(),
+                steps: vec![step(StepKind::Power, 30.0, 0.5, 0.5), step(StepKind::Power, 20.0, 0.5, 0.8), step(StepKind::Free, 10.0, 0.0, 0.0), step(StepKind::Power, 20.0, 0.9, 0.9)],
+                cues: Vec::new(),
+            };
+            let mut clock = 1_700_000_000_000;
+            let mut engine = RideEngine::with_options(flat(), &settings(), None, RideOptions { workout: Some(workout), ..Default::default() });
+            run(&mut engine, 30, 150.0, &mut clock);
+            run(&mut engine, 20, 200.0, &mut clock);
+            run(&mut engine, 5, 180.0, &mut clock);
+            // Skip the rest of the free step, then skip the next one at once: no empty lap for it.
+            let left = engine.workout_pos().unwrap().step_left_s;
+            engine.workout_time += left + 0.01;
+            engine.tick(0.1, RideInput { power: 0.0, cadence: None, hr: None }, clock);
+            let left = engine.workout_pos().unwrap().step_left_s;
+            engine.workout_time += left + 0.01;
+            // Riding on after the workout makes one more lap, with no step.
+            run(&mut engine, 15, 120.0, &mut clock);
+
+            let records = decode(&engine);
+            let laps = of(&records, fitparser::profile::MesgNum::Lap);
+            let steps: Vec<Option<String>> = laps.iter().map(|l| field(l, "wkt_step_index")).collect();
+            assert_eq!(steps, [Some("0".into()), Some("1".into()), Some("2".into()), None]);
+            let triggers: Vec<_> = laps.iter().map(|l| field(l, "lap_trigger").unwrap()).collect();
+            assert_eq!(triggers, ["time", "time", "time", "session_end"]);
+            assert_eq!(num(laps[0], "avg_power"), 150.0);
+            assert_eq!(num(laps[1], "avg_power"), 200.0);
+
+            let workout = of(&records, fitparser::profile::MesgNum::Workout);
+            assert_eq!(field(workout[0], "wkt_name").as_deref(), Some("Tempo blocks"));
+            assert_eq!(num(workout[0], "num_valid_steps"), 4.0);
+            let steps = of(&records, fitparser::profile::MesgNum::WorkoutStep);
+            let names: Vec<_> = steps.iter().map(|s| field(s, "wkt_step_name").unwrap()).collect();
+            assert_eq!(names, ["50% FTP", "Ramp 50-80% FTP", "Free ride", "90% FTP"]);
+            assert_eq!(field(steps[1], "duration_type").as_deref(), Some("time"));
+            assert!(close(num(steps[1], "duration_time"), 20.0, 1e-6));
+        }
+
+        #[test]
+        fn each_time_round_a_loop_is_a_lap() {
+            let mut clock = 1_700_000_000_000;
+            let mut engine = lap_engine(ring(800.0), Some(2), None);
+            run(&mut engine, 600, 250.0, &mut clock);
+            assert!(engine.finished);
+            let records = decode(&engine);
+            let laps = of(&records, fitparser::profile::MesgNum::Lap);
+            let triggers: Vec<_> = laps.iter().map(|l| field(l, "lap_trigger").unwrap()).collect();
+            assert_eq!(triggers, ["position_lap", "session_end"]);
+            for l in &laps {
+                assert!(close(num(l, "total_distance"), engine.route.total, 15.0), "each lap is once round");
+            }
+            assert_eq!(engine.last_lap.as_ref().map(|l| l.manual), Some(false));
+        }
+    }
+
+    mod checkpoints {
+        use super::*;
+        use velopopuli_core::ride::RideProgress;
+
+        #[test]
+        fn a_ride_carries_on_from_a_checkpoint_as_if_it_had_paused() {
+            let mut clock = 1_700_000_000_000;
+            let mut whole = RideEngine::new(flat(), &settings(), None);
+            run(&mut whole, 60, 200.0, &mut clock);
+            assert!(whole.lap());
+            run(&mut whole, 30, 300.0, &mut clock);
+
+            // The checkpoint goes through JSON on disk, then onto a new engine for the same route.
+            let saved = serde_json::to_string(&whole.progress()).unwrap();
+            let mut resumed = RideEngine::new(flat(), &settings(), None);
+            resumed.resume(serde_json::from_str::<RideProgress>(&saved).unwrap());
+            assert_eq!(resumed.samples.len(), whole.samples.len());
+            assert_eq!((resumed.elapsed, resumed.ridden, resumed.distance), (whole.elapsed, whole.ridden, whole.distance));
+            assert_eq!(resumed.laps_finished(), 1);
+            assert!(close(resumed.np(), whole.np(), 1e-9) && close(resumed.kj(), whole.kj(), 1e-9));
+            assert_eq!(resumed.speed, 0.0, "it starts from a standstill");
+
+            // Ten minutes later, the same riding on both.
+            let mut later = clock + 600_000;
+            run(&mut whole, 20, 250.0, &mut clock);
+            run(&mut resumed, 20, 250.0, &mut later);
+            assert!(close(resumed.avg_power(), whole.avg_power(), 2.0), "{} vs {}", resumed.avg_power(), whole.avg_power());
+            assert!(close(resumed.elapsed, whole.elapsed, 1.0));
+
+            let session = resumed.session(0, 0);
+            assert_eq!(session.laps.len(), 2, "the lap before the crash, then the one after");
+            let times: Vec<u64> = resumed.samples.iter().map(|s| s.time).collect();
+            assert!(times.windows(2).all(|w| w[1] > w[0]));
+            assert!(times.windows(2).any(|w| w[1] - w[0] > 500_000), "the time away is a gap in the file");
+            assert!(session.timer_s < (session.end_time - session.start_time) as f64 / 1000.0 - 500.0, "and isn't counted as riding");
+            fitparser::from_bytes(&encode_fit(&resumed.samples, &session)).expect("valid FIT file");
+        }
+
+        #[test]
+        fn a_checkpoint_from_a_changed_route_is_trimmed_to_fit() {
+            let mut clock = 1_700_000_000_000;
+            let mut engine = RideEngine::new(flat(), &settings(), None);
+            run(&mut engine, 30, 200.0, &mut clock);
+            let mut progress = engine.progress();
+            progress.distance = 1e9;
+            progress.climb_times.insert(99, 10.0);
+            let short = Arc::new(build_route("short", &straight(500.0, |_| Some(100.0))).unwrap());
+            let mut resumed = RideEngine::new(short.clone(), &settings(), None);
+            resumed.resume(progress);
+            assert_eq!(resumed.distance, short.total);
+            assert!(resumed.climb_times.is_empty());
+        }
     }
 }
 
