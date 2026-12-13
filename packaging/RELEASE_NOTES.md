@@ -17,6 +17,7 @@
 - **Steep climbs.** On a very steep climb at low power, the rider now crawls up slowly instead of stalling at 0 km/h. Thanks to david-uhlig for reporting it.
 - **AppImage updates.** On Linux, the AppImage can be updated with AppImageUpdate, which downloads only what has changed.
 - **Trainers that stop answering.** A trainer that went quiet or turned down a request part-way through connecting, often one still holding on to the app from moments before, made the app give up, sometimes after waiting 25 seconds. Each step now has a time limit, the app tries again by itself, and if the controls still don't answer the trainer is kept for its power and cadence. Thanks to ciampo77 for the logs.
+- **The 3D view on older graphics.** If the 3D view can't start, it tries again with plainer graphics settings instead of stopping, and the diagnostics log records why the system turned it down. Thanks to ciampo77 for reporting it from a 2013 MacBook Air.
 - **The group-ride relay on Docker.** Host group rides on a home server, a NAS or a Raspberry Pi with one command: `docker run -d --restart unless-stopped -p 47800:47800 ghcr.io/pepperstm/velopopuli-relay` (on a release candidate, add `:next` to the end). See [Group rides and self-hosting](https://github.com/pepperstm/velopopuli/wiki/Group-rides-and-self-hosting#running-a-relay-with-docker) in the wiki.
 
 ## Download
