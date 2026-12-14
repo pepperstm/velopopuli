@@ -338,12 +338,17 @@ enum Dialect {
     Wahoo,
 }
 
+/// How long a Wahoo trainer is left alone between writes.
+const WAHOO_PAUSE: Duration = Duration::from_millis(100);
+/// Refusals in a row before the log says that the trainer can't be controlled.
+const WAHOO_REFUSALS: u32 = 5;
+
 /// Writes to a Wahoo trainer, which refuses a write while it is still busy with the last one.
 async fn write_retrying(p: &Peripheral, ch: &Characteristic, packet: &[u8], write_type: WriteType) -> btleplug::Result<()> {
     let mut tries = 1;
     loop {
         match p.write(ch, packet, write_type).await {
-            Err(_) if tries < 4 => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(_) if tries < 4 => tokio::time::sleep(WAHOO_PAUSE).await,
             done => return done,
         }
         tries += 1;
@@ -426,9 +431,10 @@ impl Link {
         let tacx_rx = if ibd.is_some() { None } else { tacx_rx };
         // Likewise Wahoo's own control, which newer KICKRs offer next to FTMS.
         let wahoo_cp = if ibd.is_some() || tacx_rx.is_some() { None } else { wahoo_cp };
-        let kind = if ibd.is_some() || tacx_rx.is_some() || wahoo_cp.is_some() {
+        // With Wahoo's control it counts as a power meter until that control is set up, below.
+        let mut kind = if ibd.is_some() || tacx_rx.is_some() {
             DeviceKind::Trainer
-        } else if power.is_some() {
+        } else if power.is_some() || wahoo_cp.is_some() {
             DeviceKind::Power
         } else if hr.is_some() {
             DeviceKind::Hr
@@ -494,7 +500,10 @@ impl Link {
                 step(STEP_TIMEOUT, "asking for control of the trainer", write_retrying(p, cp, &WAHOO_UNLOCK, WriteType::WithResponse)).await
             };
             match ready.await {
-                Ok(Ok(())) => control = Some((cp.clone(), Dialect::Wahoo)),
+                Ok(Ok(())) => {
+                    control = Some((cp.clone(), Dialect::Wahoo));
+                    kind = DeviceKind::Trainer;
+                }
                 Ok(Err(e)) => diag::event("ble", format!("dev={id} Wahoo control failed: {e}")),
                 Err(Stalled(what)) if last => diag::event("ble", format!("dev={id} stopped answering while {what}; using it for measurements only")),
                 Err(stalled) => return Err(stalled.into()),
@@ -638,21 +647,26 @@ impl Link {
             (Dialect::TacxFec, cmd) => fec_pages(cmd).into_iter().map(|page| encode_message(msg::ACKNOWLEDGED_DATA, &[&[5u8][..], &page[..]].concat())).collect(),
             (Dialect::Wahoo, cmd) => self.wahoo.packets(cmd),
         };
-        for packet in packets {
+        for (i, packet) in packets.iter().enumerate() {
+            if *dialect == Dialect::Wahoo && i > 0 {
+                tokio::time::sleep(WAHOO_PAUSE).await;
+            }
             // An unanswered write would hold up the measurements too, so it gets a time limit.
             let sent = match dialect {
-                Dialect::Wahoo => step(STEP_TIMEOUT, "sending a command", write_retrying(&self.peripheral, ch, &packet, write_type)).await,
-                _ => step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, &packet, write_type)).await,
+                Dialect::Wahoo => step(STEP_TIMEOUT, "sending a command", write_retrying(&self.peripheral, ch, packet, write_type)).await,
+                _ => step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, packet, write_type)).await,
             };
             let delivered = matches!(sent, Ok(Ok(())));
             match sent {
-                Ok(Ok(())) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
-                Ok(Err(e)) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
-                Err(_) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: no answer after {} s", self.id, short_uuid(&ch.uuid), diag::hex(&packet), STEP_TIMEOUT.as_secs())),
+                Ok(Ok(())) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(packet))),
+                Ok(Err(e)) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(packet))),
+                Err(_) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: no answer after {} s", self.id, short_uuid(&ch.uuid), diag::hex(packet), STEP_TIMEOUT.as_secs())),
             }
             if *dialect == Dialect::Wahoo && !delivered {
-                // The trainer is out of step: send the next command in full.
-                self.wahoo.reset();
+                // Neither this packet nor the ones after it got through: send them again next time.
+                for unsent in &packets[i..] {
+                    self.wahoo.forget(unsent[0]);
+                }
                 break;
             }
         }
@@ -682,10 +696,11 @@ impl Link {
             // Payload is a whole ANT message: SYNC, len, id, channel, 8-byte page, checksum.
             (v.len() >= 12 && v[0] == 0xa4).then(|| <[u8; 8]>::try_from(&v[4..12]).ok()).flatten().and_then(|page| decode_fec(&page))
         } else if n.uuid == Uuid::from_u128(CHR_WAHOO_CONTROL) {
-            if let Some(op) = wahoo_refused(v) {
+            if let Some((op, in_a_row)) = self.wahoo.reply(v) {
                 diag::event("ble", format!("dev={} refused Wahoo command {op:02x}: {}", self.id, diag::hex(v)));
-                // Send the next command in full, not just what changed.
-                self.wahoo.reset();
+                if in_a_row == WAHOO_REFUSALS {
+                    diag::event("ble", format!("dev={} has refused {in_a_row} Wahoo commands in a row, even after unlocking it again: resistance isn't being controlled", self.id));
+                }
             }
             None
         } else if n.uuid == Uuid::from_u128(CHR_OBC_BUTTONS) {

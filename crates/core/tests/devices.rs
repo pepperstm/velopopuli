@@ -103,6 +103,51 @@ mod bluetooth {
         c.reset();
         assert_eq!(c.packets(sim(0.02))[0], wahoo_sim_mode(79.0, 0.004, 0.2));
     }
+
+    #[test]
+    fn wahoo_refusals_resend_only_what_was_refused() {
+        let mut c = WahooControl::default();
+        let sim = TrainerCommand::Simulation { grade: 0.02, crr: 0.004, cw: 0.2 };
+        let ops = |p: Vec<Vec<u8>>| p.iter().map(|b| b[0]).collect::<Vec<_>>();
+
+        assert_eq!(ops(c.packets(sim)), [0x43, 0x46]);
+        assert_eq!(c.reply(&[0x01, 0x46, 0x02]), Some((0x46, 1)));
+        assert_eq!(ops(c.packets(sim)), [0x46]);
+        assert_eq!(c.reply(&[0x01, 0x46, 0x01]), None);
+        assert!(c.packets(sim).is_empty());
+
+        // The gradient belongs to the set-up, so it follows it again.
+        assert_eq!(c.reply(&[0x01, 0x43, 0x02]), Some((0x43, 1)));
+        assert_eq!(ops(c.packets(sim)), [0x43, 0x46]);
+
+        assert_eq!(ops(c.packets(TrainerCommand::TargetPower(200.0))), [0x42]);
+        c.forget(0x42);
+        assert_eq!(ops(c.packets(TrainerCommand::TargetPower(200.0))), [0x42]);
+    }
+
+    #[test]
+    fn wahoo_repeated_refusals_unlock_again() {
+        let mut c = WahooControl::default();
+        let erg = TrainerCommand::TargetPower(200.0);
+        let refused = [0x01, 0x42, 0x02];
+        let ops = |p: Vec<Vec<u8>>| p.iter().map(|b| b[0]).collect::<Vec<_>>();
+
+        assert_eq!(ops(c.packets(erg)), [0x42]);
+        assert_eq!(c.reply(&refused), Some((0x42, 1)));
+        assert_eq!(ops(c.packets(erg)), [0x42]);
+        assert_eq!(c.reply(&refused), Some((0x42, 2)));
+        assert_eq!(ops(c.packets(erg)), [0x20, 0x42]);
+
+        // A KICKR SNAP's answer to the unlock is neither a refusal nor a sign that commands work.
+        assert_eq!(c.reply(&[0x01, 0x20, 0x02]), None);
+        assert_eq!(c.reply(&refused), Some((0x42, 3)));
+        assert_eq!(ops(c.packets(erg)), [0x20, 0x42]);
+
+        // Once a command is accepted the count starts over.
+        assert_eq!(c.reply(&[0x01, 0x42, 0x01, 0x00, 0xc8, 0x00]), None);
+        assert_eq!(c.reply(&refused), Some((0x42, 1)));
+        assert_eq!(ops(c.packets(erg)), [0x42]);
+    }
 }
 
 mod ant_framing {
