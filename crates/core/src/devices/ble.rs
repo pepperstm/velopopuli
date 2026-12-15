@@ -150,3 +150,127 @@ pub fn ftms_simulation(grade: f64, crr: f64, cw: f64) -> [u8; 7] {
     let g = ((grade * 10_000.0).round().clamp(-4000.0, 4000.0) as i16).to_le_bytes();
     [0x11, 0, 0, g[0], g[1], (crr * 10_000.0).round().clamp(0.0, 255.0) as u8, (cw * 100.0).round().clamp(0.0, 255.0) as u8]
 }
+
+/// Wahoo's own trainer control, inside the Cycling Power service. The KICKR SNAP and KICKRs
+/// from before FTMS have only this. It answers by indication.
+pub const CHR_WAHOO_CONTROL: u128 = 0xa026e005_0a7d_4ab3_97fa_f1500f9feb8b;
+/// Lets the trainer be controlled; sent on connecting, and again if it keeps refusing commands.
+pub const WAHOO_UNLOCK: [u8; 3] = [0x20, 0xee, 0xfc];
+
+/// Wahoo: hold a target power (ERG mode).
+pub fn wahoo_target_power(watts: f64) -> [u8; 3] {
+    let w = (watts.round().clamp(0.0, 4000.0) as u16).to_le_bytes();
+    [0x42, w[0], w[1]]
+}
+
+/// Wahoo: switch to simulation, with the total mass (kg), Crr and wind coefficient (kg/m).
+pub fn wahoo_sim_mode(mass_kg: f64, crr: f64, cw: f64) -> [u8; 7] {
+    let field = |v: f64, scale: f64| ((v * scale).round().clamp(0.0, 65535.0) as u16).to_le_bytes();
+    let (m, r, w) = (field(mass_kg, 100.0), field(crr, 10_000.0), field(cw, 1000.0));
+    [0x43, m[0], m[1], r[0], r[1], w[0], w[1]]
+}
+
+/// Wahoo: the simulated gradient (a fraction), where 0 to 65535 spans -100% to +100%.
+pub fn wahoo_sim_grade(grade: f64) -> [u8; 3] {
+    let g = (((grade.clamp(-1.0, 1.0) + 1.0) * 32768.0).round().min(65535.0) as u16).to_le_bytes();
+    [0x46, g[0], g[1]]
+}
+
+/// The command a Wahoo trainer refused, if this reply is a refusal. Replies are
+/// `[0x01, command, result, ...]`, with result 1 for done. The unlock doesn't count: a KICKR SNAP
+/// (firmware 2.3.63) answers it with 2 and then obeys everything else.
+pub fn wahoo_refused(v: &[u8]) -> Option<u8> {
+    match *v {
+        [0x01, op, result, ..] if result != 1 && op != WAHOO_UNLOCK[0] => Some(op),
+        _ => None,
+    }
+}
+
+/// Refusals in a row before the trainer is unlocked again. A single one usually means it was busy.
+const WAHOO_UNLOCK_AFTER: u32 = 2;
+
+/// Turns trainer commands into Wahoo packets. Simulation takes two (the set-up, then the
+/// gradient) and these trainers are slow to accept writes, so only what changed is sent.
+#[derive(Debug)]
+pub struct WahooControl {
+    mass_kg: f64,
+    target: Option<[u8; 3]>,
+    sim: Option<[u8; 7]>,
+    grade: Option<[u8; 3]>,
+    /// Commands refused since the trainer last accepted one.
+    refusals: u32,
+    unlock: bool,
+}
+
+impl Default for WahooControl {
+    fn default() -> Self {
+        // A typical rider and bike, until a ride says otherwise.
+        Self { mass_kg: 85.0, target: None, sim: None, grade: None, refusals: 0, unlock: false }
+    }
+}
+
+impl WahooControl {
+    /// Forgets what the trainer was told, for a new connection. The rider's mass is kept.
+    pub fn reset(&mut self) {
+        *self = Self { mass_kg: self.mass_kg, ..Self::default() };
+    }
+
+    /// Forgets one command that didn't get through, so only that is sent again: repeating the
+    /// simulation set-up along with a refused gradient could get the gradient refused every time.
+    pub fn forget(&mut self, op: u8) {
+        match op {
+            0x20 => self.unlock = true,
+            0x42 => self.target = None,
+            0x43 => self.sim = None,
+            0x46 => self.grade = None,
+            _ => {}
+        }
+    }
+
+    /// Takes in a reply from the trainer. For a refusal, returns the command and how many have
+    /// been refused in a row.
+    pub fn reply(&mut self, v: &[u8]) -> Option<(u8, u32)> {
+        if let Some(op) = wahoo_refused(v) {
+            self.forget(op);
+            self.refusals += 1;
+            // It may have lost its unlocked state without disconnecting.
+            self.unlock |= self.refusals >= WAHOO_UNLOCK_AFTER;
+            return Some((op, self.refusals));
+        }
+        if matches!(*v, [0x01, op, 1, ..] if op != WAHOO_UNLOCK[0]) {
+            self.refusals = 0;
+            self.unlock = false;
+        }
+        None
+    }
+
+    pub fn packets(&mut self, cmd: super::TrainerCommand) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        match cmd {
+            // Goes out with the next simulation set-up: sending it now would end ERG mode.
+            super::TrainerCommand::UserConfig { rider_kg, bike_kg } => self.mass_kg = rider_kg + bike_kg,
+            super::TrainerCommand::TargetPower(w) => {
+                let target = wahoo_target_power(w);
+                (self.sim, self.grade) = (None, None);
+                if self.target.replace(target) != Some(target) {
+                    out.push(target.to_vec());
+                }
+            }
+            super::TrainerCommand::Simulation { grade, crr, cw } => {
+                let (sim, grade) = (wahoo_sim_mode(self.mass_kg, crr, cw), wahoo_sim_grade(grade));
+                self.target = None;
+                let new_sim = self.sim.replace(sim) != Some(sim);
+                if new_sim {
+                    out.push(sim.to_vec());
+                }
+                if self.grade.replace(grade) != Some(grade) || new_sim {
+                    out.push(grade.to_vec());
+                }
+            }
+        }
+        if !out.is_empty() && std::mem::take(&mut self.unlock) {
+            out.insert(0, WAHOO_UNLOCK.to_vec());
+        }
+        out
+    }
+}
