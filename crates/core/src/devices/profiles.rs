@@ -1,4 +1,8 @@
 //! ANT+ device profiles: 8-byte data pages broadcast at a profile-specific rate.
+//!
+//! The device types, channel periods and page layouts come from the ANT+ device profile documents
+//! (Fitness Equipment, Bicycle Power, Heart Rate, Bike Speed and Cadence). `decode_fec` and the
+//! `fec_*` encoders are shared with Tacx trainers over Bluetooth, which tunnel the same pages.
 
 use super::{DeviceKind, Readings, RevCounter, WHEEL_CIRCUMFERENCE};
 
@@ -22,6 +26,8 @@ pub struct AntProfile {
     pub label: &'static str,
 }
 
+/// Spec values: each profile's device type and its channel period (the receiver must use the
+/// period the sensor transmits at, or it only catches some of the pages; 8192 is 4 Hz).
 pub const ANT_PROFILES: [AntProfile; 6] = [
     AntProfile { id: ProfileId::Fec, device_type: 17, period: 8192, kind: DeviceKind::Trainer, label: "Trainer" },
     AntProfile { id: ProfileId::Power, device_type: 11, period: 8182, kind: DeviceKind::Power, label: "Power meter" },
@@ -79,14 +85,20 @@ impl PageDecoder {
                     self.last_event_at = now_ms;
                 } else if now_ms.saturating_sub(self.last_event_at) > 3000 {
                     // Event-synchronous meters stop counting when the cranks stop.
+                    // They keep repeating the last page, so without this the last power would
+                    // stay on screen while coasting. 3 s is a judgement call, a little longer
+                    // than one crank revolution at the slowest pedalling.
                     return Some(Readings { power: Some(0.0), cadence: Some(0.0), ..Default::default() });
                 }
+                // Spec: byte 3 is cadence (0xFF when the meter can't measure it), bytes 6-7 power.
                 Some(Readings { power: Some(u16_at(p, 6) as f64), cadence: (p[3] != 0xff).then_some(p[3] as f64), ..Default::default() })
             }
             // Wheel/crank torque pages; only needed for meters that never send page 0x10.
             0x11 | 0x12 => {
                 let cur = (p[1], u16_at(p, 4), u16_at(p, 6));
                 let prev = self.torque.replace(cur)?;
+                // A meter that also sends page 0x10 is read from that; 5 s (a judgement call) is
+                // long enough to be sure 0x10 has stopped before falling back to torque.
                 if self.last_power_page_at.is_some_and(|t| now_ms.saturating_sub(t) < 5000) {
                     return None;
                 }
@@ -111,12 +123,14 @@ impl PageDecoder {
 /// Decodes the FE-C (smart trainer) data pages; also used for Tacx's FE-C-over-Bluetooth.
 pub fn decode_fec(p: &[u8; 8]) -> Option<Readings> {
     match p[0] {
-        // General FE data
+        // General FE data. Spec: bytes 4-5 speed in 0.001 m/s, byte 6 heart rate, 0xFF(FF) when
+        // not available. 0 is treated as none too.
         0x10 => {
             let speed = u16_at(p, 4);
             Some(Readings { wheel_speed: (speed != 0xffff).then_some(speed as f64 * 0.001), hr: (p[6] != 0xff && p[6] != 0).then_some(p[6] as f64), ..Default::default() })
         }
-        // Specific trainer data
+        // Specific trainer data. Spec: byte 2 cadence, power in 12 bits (byte 5 and the low
+        // nibble of byte 6), 0xFFF when not available.
         0x19 => {
             let power = p[5] as u16 | ((p[6] as u16 & 0x0f) << 8);
             Some(Readings { cadence: (p[2] != 0xff).then_some(p[2] as f64), power: (power != 0xfff).then_some(power as f64), ..Default::default() })
@@ -131,17 +145,21 @@ fn scaled(v: f64, lo: f64, hi: f64) -> u16 {
 
 /// FE-C page 51: track resistance (simulated gradient and rolling resistance).
 pub fn fec_track_resistance(grade: f64, crr: f64) -> [u8; 8] {
-    // Grade in 0.01% units, offset so that 0 = −200%.
+    // Spec: grade in 0.01% units, offset so that 0 = −200% (so 40000 is +200%).
+    // Crr in 5×10⁻⁵ steps; 0xFF means "not set", so it stops at 254. Bytes 1-4 are reserved (0xFF).
     let g = scaled((grade * 100.0 + 200.0) / 0.01, 0.0, 40000.0).to_le_bytes();
     [0x33, 0xff, 0xff, 0xff, 0xff, g[0], g[1], scaled(crr / 0.00005, 0.0, 254.0) as u8]
 }
 
 /// FE-C page 50: wind resistance coefficient (kg/m), no wind, no drafting.
+/// Spec: the coefficient in 0.01 kg/m up to 1.86; wind speed is offset by 127, so 127 is still air;
+/// drafting factor 100 is 1.00, none. Rides have no wind or drafting yet, and air resistance
+/// goes in the coefficient.
 pub fn fec_wind_resistance(cw: f64) -> [u8; 8] {
     [0x32, 0xff, 0xff, 0xff, 0xff, scaled(cw / 0.01, 0.0, 186.0) as u8, 127, 100]
 }
 
-/// FE-C page 49: target power (ERG mode), 0.25 W units.
+/// FE-C page 49: target power (ERG mode), 0.25 W units. Spec range 0-4000 W, hence 16000.
 pub fn fec_target_power(watts: f64) -> [u8; 8] {
     let w = scaled(watts * 4.0, 0.0, 16000.0).to_le_bytes();
     [0x31, 0xff, 0xff, 0xff, 0xff, 0xff, w[0], w[1]]
@@ -151,13 +169,17 @@ pub fn fec_target_power(watts: f64) -> [u8; 8] {
 pub fn fec_user_config(rider_kg: f64, bike_kg: f64) -> [u8; 8] {
     let rider = scaled(rider_kg / 0.01, 0.0, 65534.0).to_le_bytes();
     let bike = scaled(bike_kg / 0.05, 0.0, 4095.0);
+    // Spec: rider in 0.01 kg (0xFFFF is "not set", hence 65534), bike in 0.05 kg over 12 bits.
     // Byte 4 low nibble = wheel-diameter offset (0xF: unused), high nibble = low 4 bits of bike weight.
+    // Byte 6 is the wheel diameter in cm: 70 for a 700c wheel. Byte 7 is the gear ratio, 0 = not set.
     [0x37, rider[0], rider[1], 0xff, (((bike & 0x0f) << 4) | 0x0f) as u8, (bike >> 4) as u8, 70, 0x00]
 }
 
 /// The FE-C pages that carry out a trainer command.
 pub fn fec_pages(cmd: super::TrainerCommand) -> Vec<[u8; 8]> {
     match cmd {
+        // FE-C splits simulation over two pages. Both go with every command rather than only the
+        // one that changed: a judgement call, simpler, and cheap at about one command a second.
         super::TrainerCommand::Simulation { grade, crr, cw } => vec![fec_track_resistance(grade, crr), fec_wind_resistance(cw)],
         super::TrainerCommand::TargetPower(w) => vec![fec_target_power(w)],
         super::TrainerCommand::UserConfig { rider_kg, bike_kg } => vec![fec_user_config(rider_kg, bike_kg)],

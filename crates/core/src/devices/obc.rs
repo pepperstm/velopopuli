@@ -1,6 +1,11 @@
 //! OpenBikeControl (openbikecontrol.org): an open protocol for handlebar
 //! controllers. The Bluetooth service carries `[0x01, id, state, id, state…]`
 //! button messages; the app tells the controller who it is and which ids it uses.
+//!
+//! Added in #63. Only the Bluetooth transport is supported: the protocol's network transport
+//! (mDNS + TCP) would have needed a new dependency. The unit tests use bytes produced by the
+//! protocol repository's reference encoder (`examples/python/protocol_parser.py`); no real
+//! controller has been connected yet (see HANDOFF.md).
 
 use serde::Serialize;
 

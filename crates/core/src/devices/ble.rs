@@ -1,5 +1,11 @@
 //! Decoders/encoders for the standard Bluetooth cycling GATT profiles.
 //! All multi-byte fields are little-endian.
+//!
+//! Every layout here comes from the Bluetooth SIG specs (Heart Rate, Cycling Power,
+//! Cycling Speed and Cadence, Fitness Machine), or for the vendor services from the
+//! formats other open-source apps use for them. The parsers skip fields they don't
+//! use rather than stopping, because the flags decide which fields are present and
+//! every later field's offset depends on the ones before it.
 
 pub const SVC_FTMS: u16 = 0x1826;
 pub const SVC_CYCLING_POWER: u16 = 0x1818;
@@ -23,6 +29,7 @@ fn u32_at(v: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes([*v.get(i)?, *v.get(i + 1)?, *v.get(i + 2)?, *v.get(i + 3)?]))
 }
 
+/// Heart Rate Measurement (0x2A37). Spec: flag bit 0 says whether the value is 8 or 16 bits.
 pub fn parse_heart_rate(v: &[u8]) -> Option<f64> {
     if v.first()? & 0x01 != 0 {
         u16_at(v, 1).map(f64::from)
@@ -43,11 +50,14 @@ pub struct CyclingPower {
 /// Cycling Power Measurement (0x2A63).
 pub fn parse_cycling_power(v: &[u8]) -> Option<CyclingPower> {
     let flags = u16_at(v, 0)?;
+    // Spec: instantaneous power is signed (sint16), so it is read as i16. The hub clamps
+    // negative values to 0.
     let mut out = CyclingPower { power: u16_at(v, 2)? as i16 as f64, ..Default::default() };
     let mut o = 4;
     if flags & 0x01 != 0 {
         o += 1; // pedal power balance
     }
+    // Bits 1 and 3 only describe other fields (balance reference, torque source) and add no bytes.
     if flags & 0x04 != 0 {
         o += 2; // accumulated torque
     }
@@ -56,6 +66,8 @@ pub fn parse_cycling_power(v: &[u8]) -> Option<CyclingPower> {
         o += 6;
     }
     if flags & 0x20 != 0 {
+        // Unlike the other fields, a truncated crank field is dropped rather than failing the
+        // whole packet, because the power before it is still good.
         if let (Some(revs), Some(time)) = (u16_at(v, o), u16_at(v, o + 2)) {
             out.crank = Some((revs as u64, time as u64));
         }
@@ -131,21 +143,31 @@ pub fn parse_indoor_bike_data(v: &[u8]) -> Option<IndoorBikeData> {
         o += 5; // expended energy
     }
     if flags & 0x0200 != 0 {
+        // 0 is read as "no heart rate", not 0 bpm.
         out.hr = v.get(o).filter(|hr| **hr > 0).map(|hr| *hr as f64);
     }
     Some(out)
 }
 
+/// FTMS control point op codes: Request Control (0x00) and Start or Resume (0x07). Spec: a client
+/// must be granted control before the trainer accepts any other command. The app sends Start right
+/// after and ignores its answer, because some trainers refuse it when already started.
 pub const FTMS_REQUEST_CONTROL: [u8; 1] = [0x00];
 pub const FTMS_START: [u8; 1] = [0x07];
 
-/// FTMS control point: Set Target Power (ERG mode).
+/// FTMS control point: Set Target Power (ERG mode). Spec: sint16 watts. The 4000 W cap is a
+/// judgement call well above any rider, so a bad target can't ask for something absurd.
 pub fn ftms_target_power(watts: f64) -> [u8; 3] {
     let w = (watts.round().clamp(0.0, 4000.0) as i16).to_le_bytes();
     [0x05, w[0], w[1]]
 }
 
 /// FTMS control point: Set Indoor Bike Simulation Parameters (no wind).
+/// Spec fields: wind speed sint16 in 0.001 m/s, grade sint16 in 0.01 %, Crr uint8 in 0.0001,
+/// Cw uint8 in 0.01 kg/m. Wind speed is always 0: rides have no wind yet (live weather with wind
+/// is on the `testing` branch), and air resistance goes in Cw. The uint8 fields clamp at 255.
+/// Grade is capped at ±40 %, a judgement call: steeper than any rideable road and than trainers
+/// can simulate, so it only stops nonsense values.
 pub fn ftms_simulation(grade: f64, crr: f64, cw: f64) -> [u8; 7] {
     let g = ((grade * 10_000.0).round().clamp(-4000.0, 4000.0) as i16).to_le_bytes();
     [0x11, 0, 0, g[0], g[1], (crr * 10_000.0).round().clamp(0.0, 255.0) as u8, (cw * 100.0).round().clamp(0.0, 255.0) as u8]
