@@ -1,6 +1,17 @@
 //! Sensor protocols and the hub that merges every connected sensor into one
 //! telemetry stream. Transport (Bluetooth radio, USB) lives in the app crate;
 //! this module only encodes, decodes and arbitrates.
+//!
+//! The split is deliberate: everything here is pure functions over bytes, so
+//! every protocol can be unit-tested (`crates/core/tests/devices.rs`) without a
+//! radio, and the app crate only moves bytes and timestamps in and out. The flow
+//! is: `src-tauri/src/devices/{ble,ant}.rs` decode notifications with `ble`,
+//! `profiles` or `obc` into [`Readings`], [`Hub::report`] keeps the latest value
+//! of each metric per device, and the ride loop (`src-tauri/src/session.rs`)
+//! asks [`Hub::telemetry`] for one merged reading 50 times a second. Trainer
+//! commands go the other way: the session sends a [`TrainerCommand`] and the
+//! link turns it into packets for whichever dialect the trainer speaks.
+//! See docs/developers/devices.md for the whole picture.
 
 pub mod ant;
 pub mod ble;
@@ -14,6 +25,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
+    /// Can be told what to do (FTMS, Tacx FE-C over Bluetooth, or ANT+ FE-C). Only one is commanded at a time: see [`Hub::trainer`].
     Trainer,
     Power,
     Hr,
@@ -55,17 +67,12 @@ pub struct Readings {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrainerCommand {
     /// Simulate a road: gradient as a fraction, rolling resistance, wind coefficient in kg/m.
-    Simulation {
-        grade: f64,
-        crr: f64,
-        cw: f64,
-    },
+    Simulation { grade: f64, crr: f64, cw: f64 },
     /// ERG mode: hold this many watts.
     TargetPower(f64),
-    UserConfig {
-        rider_kg: f64,
-        bike_kg: f64,
-    },
+    /// The masses the trainer's own simulation should use. Only FE-C takes them (page 55); FTMS has
+    /// no such command, so for FTMS it is dropped.
+    UserConfig { rider_kg: f64, bike_kg: f64 },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +83,8 @@ pub struct DeviceInfo {
     pub transport: Transport,
     pub kind: DeviceKind,
     pub status: DeviceStatus,
+    /// Accepts trainer commands. Set only once control was actually set up on connecting, so a
+    /// trainer whose control failed still serves as a sensor without being sent commands.
     pub controllable: bool,
     /// Latest fresh values, filled in when the list is reported to the UI.
     pub readings: Readings,
@@ -86,7 +95,8 @@ pub struct Telemetry {
     pub power: f64,
     pub cadence: Option<f64>,
     pub hr: Option<f64>,
-    /// False when nothing connected can measure (or estimate) power.
+    /// False when nothing connected can measure (or estimate) power. `power` is then 0, and the
+    /// ride screen asks the rider to wake their trainer or power meter instead of just showing 0 W.
     pub has_power: bool,
 }
 
@@ -100,6 +110,10 @@ enum Metric {
 
 // When several devices report the same metric, the most direct measurement wins:
 // a crank power meter beats the trainer's estimate, a chest strap beats a relayed HR.
+// Cadence from a power meter beats the trainer's for the same reason: many trainers
+// estimate cadence rather than measure it. Rank 0 still counts, so a metric that only an
+// unexpected kind of device reports is used rather than dropped.
+// Ties go to whichever device was added first (`best` keeps the first of equal rank).
 fn priority(metric: Metric, kind: DeviceKind) -> u8 {
     match (metric, kind) {
         (Metric::Power, DeviceKind::Power) => 3,
@@ -113,9 +127,16 @@ fn priority(metric: Metric, kind: DeviceKind) -> u8 {
     }
 }
 
+/// A reading older than this is ignored: the sensor has dropped out or stopped sending.
+/// Judgement call: sensors send between once and four times a second, so this rides out a few
+/// lost packets, while a sensor that's gone stops counting within a few seconds (and another
+/// device measuring the same thing takes over through `priority`).
 const STALE_MS: u64 = 4000;
 
 /// Kurt Kinetic fluid-trainer curve: watts from wheel speed, for "dumb" trainers with only a speed sensor.
+/// These are the coefficients Kurt Kinetic published for its Road Machine (power from mph), which
+/// other apps use too. Other "dumb" trainers have other curves; this one was chosen as a single
+/// sensible default, and is only used when the rider turns virtual power on.
 pub fn virtual_power(wheel_speed_ms: f64) -> f64 {
     let mph = wheel_speed_ms * 2.236_936;
     5.244_82 * mph + 0.019_168 * mph.powi(3)
@@ -216,7 +237,8 @@ impl Hub {
         Telemetry { power: power.unwrap_or(0.0).max(0.0), cadence: self.best(Metric::Cadence, now_ms), hr: self.best(Metric::Hr, now_ms), has_power: power.is_some() }
     }
 
-    /// The id of the first connected trainer that accepts commands.
+    /// The id of the first connected trainer that accepts commands. Only one trainer is ever
+    /// commanded (a judgement call: a rider has one bike on one trainer, and "first" is predictable).
     pub fn trainer(&self) -> Option<&str> {
         self.devices.iter().find(|d| d.controllable && d.status == DeviceStatus::Connected).map(|d| d.id.as_str())
     }
@@ -228,6 +250,8 @@ impl Hub {
 
 /// Turns the cumulative revolution count + event timestamp pairs that cadence
 /// and speed sensors broadcast (BLE and ANT+ alike) into revolutions per minute.
+/// Both counters wrap: the revolution count at `rev_modulo` (16 or 32 bits, depending
+/// on the profile) and the event time at 16 bits in every profile, hence the fixed 65536.
 pub struct RevCounter {
     pub rpm: f64,
     rev_modulo: u64,
@@ -250,12 +274,16 @@ impl RevCounter {
                 let d_time = (time + 65536 - last_time) % 65536;
                 if d_revs > 0 && d_time > 0 {
                     // A jump of hundreds of revolutions means the sensor's counter was reset.
+                    // Judgement call: no crank or wheel turns 200 times between two events a
+                    // few hundred milliseconds apart, so anything bigger can't be real.
                     if d_revs < 200 {
                         self.rpm = d_revs as f64 / (d_time as f64 / self.time_unit) * 60.0;
                     }
                     self.last_change_ms = now_ms;
                 } else if now_ms.saturating_sub(self.last_change_ms) > 2500 {
                     // Sensors repeat their last event while stationary.
+                    // Judgement call: at 25 rpm (about as slow as anyone pedals) a revolution
+                    // takes 2.4 s, so a longer gap means the cranks or wheel have stopped.
                     self.rpm = 0.0;
                 }
             }
@@ -266,4 +294,6 @@ impl RevCounter {
 }
 
 /// Default 700x25c wheel circumference in metres, used to turn wheel rpm into speed.
+/// Only matters for speed sensors and virtual power: the ride's own speed comes from power
+/// through the physics, not from the wheel.
 pub const WHEEL_CIRCUMFERENCE: f64 = 2.105;
