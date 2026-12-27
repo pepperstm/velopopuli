@@ -1,6 +1,14 @@
 //! ANT+ over a USB stick, driven directly through libusb — no vendor SDK. One
 //! wildcard channel is opened per device profile; the first sensor of each
 //! kind that the stick hears becomes a device.
+//!
+//! The stick is driven from one plain thread (USB reads block), which owns it completely:
+//! the rest of the app talks to it only through the [`Cmd`] channel. Framing and page
+//! decoding live in `velopopuli_core::devices::{ant, profiles}`; this file is the USB
+//! transfers, the channel set-up and the bookkeeping of which channel found which sensor.
+//!
+//! One channel per profile means one sensor of each kind: a second heart-rate strap nearby
+//! is never picked up. Judgement call: simple, and it matches one rider on one trainer.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,6 +29,7 @@ const PRODUCTS: [u16; 3] = [0x1008, 0x1009, 0x1004];
 // The ANT+ managed-network key. It is issued to ANT+ adopters (free
 // registration at thisisant.com) and gates access to the ANT+ device profiles.
 const ANT_PLUS_NETWORK_KEY: [u8; 8] = [0xb9, 0xa5, 0x21, 0xfb, 0xbd, 0x72, 0xc3, 0x45];
+/// Spec: ANT+ devices transmit at 2457 MHz, given to the stick as the offset from 2400 MHz.
 const ANT_PLUS_FREQUENCY: u8 = 57;
 
 enum Cmd {
@@ -147,6 +156,8 @@ impl Runner {
     /// Sends a configuration command and waits for the stick to acknowledge it.
     fn command(&mut self, id: u8, payload: &[u8]) -> Result<(), String> {
         self.usb.write(id, payload)?;
+        // Judgement call: sticks answer within milliseconds, so this only catches one that has
+        // stopped answering, without making set-up feel stuck.
         let deadline = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < deadline {
             let bytes = self.usb.read(Duration::from_millis(50))?;
@@ -161,6 +172,9 @@ impl Runner {
     }
 
     fn setup(&mut self) -> Result<(), String> {
+        // Reset first, so channels left open by a previous run (or another app) are gone.
+        // The reset isn't acknowledged like other commands, so wait. 700 ms is a judgement
+        // call, comfortably longer than a stick takes to restart.
         self.usb.write(msg::RESET, &[0])?;
         std::thread::sleep(Duration::from_millis(700));
         // Discard the startup notification and anything left over from a previous user.
@@ -170,6 +184,7 @@ impl Runner {
         self.command(msg::NETWORK_KEY, &[&[0u8][..], &ANT_PLUS_NETWORK_KEY[..]].concat())?;
         diag::event("ant", "network key accepted");
         // Ask for the transmitting device's ID to be appended to every broadcast.
+        // Older sticks refuse this; they are asked for the ID instead (see `on_message`).
         let _ = self.command(msg::LIB_CONFIG, &[0, 0x80]);
 
         for (n, profile) in ANT_PROFILES.iter().enumerate() {
@@ -192,6 +207,8 @@ impl Runner {
 
     fn run(&mut self) -> Result<(), String> {
         loop {
+            // The read timeout sets how soon queued commands go out when the stick is quiet.
+            // Judgement call: 100 ms is quick enough for trainer commands sent once a second.
             let bytes = self.usb.read(Duration::from_millis(100))?;
             for m in self.parser.push(&bytes) {
                 self.on_message(m);
@@ -227,6 +244,8 @@ impl Runner {
     fn pump_ack(&mut self, n: usize) {
         let ch = &mut self.channels[n];
         // If the stick never reports the outcome, don't block the queue forever.
+        // Judgement call: an acknowledged message is normally settled within a few channel
+        // periods (a quarter of a second each for FE-C), so 2 s means the outcome was lost.
         if ch.ack_sent_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) || ch.ack_queue.is_empty() {
             return;
         }
@@ -246,10 +265,14 @@ impl Runner {
         }
         let n = d[0] as usize;
         match m.id {
+            // Spec: a channel event has message id 1 in its second byte. Anything else is the
+            // answer to a command, which `command` handles during set-up.
             msg::CHANNEL_EVENT if d.len() >= 3 && d[1] == 1 => self.on_event(n, d[2]),
             msg::BROADCAST_DATA | msg::ACKNOWLEDGED_DATA if d.len() >= 9 => {
                 let Some((known, asked)) = self.channels.get(n).filter(|c| c.wanted).map(|c| (c.device_id.is_some(), c.asked_id)) else { return };
                 if !known {
+                    // Spec: with extended messages on, byte 9 is a flag (0x80: channel ID follows)
+                    // and bytes 10-11 are the sender's device number.
                     if d.len() >= 14 && d[9] & 0x80 != 0 {
                         self.attach(n, u16::from_le_bytes([d[10], d[11]]));
                     } else if !asked {
@@ -282,6 +305,8 @@ impl Runner {
     fn attach(&mut self, n: usize, device_number: u16) {
         let ch = &mut self.channels[n];
         let p = ch.profile;
+        // Device type and number together identify an ANT+ sensor, and stay the same across
+        // sessions, so the id is stable.
         let id = format!("ant:{}:{}", p.device_type, device_number);
         let info = DeviceInfo {
             id: id.clone(),

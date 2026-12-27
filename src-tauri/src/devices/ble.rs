@@ -1,5 +1,15 @@
 //! Bluetooth Low Energy sensors and trainers, using the operating system's
 //! native stack (CoreBluetooth, WinRT, BlueZ) through btleplug.
+//!
+//! A device's life: the rider's search ([`Ble::scan_start`]) or the search for remembered
+//! sensors ([`Ble::look_for_known`]) finds it; [`Radio::connect`] connects it, on Linux with the
+//! scan paused; [`Link::open`] works out what it is from its services, subscribes, and takes
+//! control of a trainer; then [`Link::run`] pumps notifications into the hub and commands out
+//! to the trainer, and reconnects whenever the link drops, until the rider removes the device.
+//!
+//! Most of the time limits and retries here were added after riders' diagnostics logs showed
+//! a device stalling or refusing a step (#70, #138, #142). Each one names its issue. The
+//! intervals without one are judgement calls and safe to tune.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -70,8 +80,11 @@ impl Radio {
 }
 
 /// How long to look for remembered sensors after launch: long enough to wake them.
+/// Judgement call (#79): long enough to switch a trainer on and start pedalling after opening
+/// the app, short enough not to keep the radio scanning for the whole session.
 const LOOK_FOR: Duration = Duration::from_secs(180);
-/// How soon to try a remembered sensor again after a failed attempt.
+/// How soon to try a remembered sensor again after a failed attempt. Judgement call: longer
+/// than one whole connection attempt usually takes, so attempts don't pile up.
 const RETRY_AFTER: Duration = Duration::from_secs(15);
 /// BlueZ often aborts a connection made while the radio is scanning
 /// ("le-connection-abort-by-local", "Service discovery timed out"), so on Linux the scan is
@@ -88,6 +101,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// How long one connection may take, including a second try when the device stops answering.
+/// Was 25 s; raised to 40 s in #139 to leave room for the retry.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long finding a device's services may take before the link counts as stuck.
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -95,6 +109,7 @@ const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// link counts as stuck. They take well under a second when the device answers.
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How many times to connect to a device that stops answering part-way through.
+/// Observed: in #138 and #142, connecting a second time by hand worked, so one retry is enough.
 const OPEN_TRIES: u32 = 2;
 
 /// A step the device never answered, named for the log and the message shown.
@@ -196,6 +211,8 @@ impl Ble {
                     let _ = devices.app().emit("ble:candidates", &found);
                     sent = found;
                 }
+                // Judgement call: often enough that a sensor appears in the list almost as it
+                // wakes, rarely enough not to busy the OS's Bluetooth stack.
                 tokio::time::sleep(Duration::from_millis(600)).await;
             }
             // Leave the radio on while remembered sensors are still being looked for.
@@ -285,6 +302,8 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
 
     let (control_tx, control_rx) = mpsc::unbounded_channel::<TrainerCommand>();
     let (stop_tx, stop_rx) = watch::channel(false);
+    // Listed straight away as "connecting" so the rider sees something happen. The kind is a
+    // placeholder until `open_once` has seen the services; it is set there.
     let info = DeviceInfo { id: id.clone(), name, transport: Transport::Ble, kind: DeviceKind::Hr, status: DeviceStatus::Connecting, controllable: false, readings: Readings::default() };
     let handle = Handle {
         control: Some(Box::new(move |cmd| {
@@ -295,6 +314,7 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
         }),
     };
     if !devices.add(info, handle) {
+        // Already listed: another connection to it is under way or done.
         return Ok(());
     }
 
@@ -314,6 +334,8 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
             return Err("Timed out connecting to the sensor.".into());
         }
     };
+    // Remembered only once a connection has worked, so a device that was never usable isn't
+    // looked for at every launch.
     let name = devices.snapshot().devices.into_iter().find(|d| d.id == id).map(|d| d.name).unwrap_or_default();
     devices.change_remembered(|r| r.add_ble(peripheral_id, &name));
     tauri::async_runtime::spawn(link.run(first));
@@ -349,6 +371,8 @@ impl Link {
     /// Connects, discovers what the device is, and subscribes to its measurements. A device that
     /// stops answering or turns a subscription down part-way is disconnected and tried once more:
     /// a trainer still holding on to a connection from moments before usually answers the second time.
+    /// The 1.5 s pause before that try is a judgement call (#139): a moment for the device to let
+    /// go of the connection that just failed.
     async fn open(&mut self) -> Result<Session, String> {
         let mut tries = 1;
         loop {
@@ -408,6 +432,8 @@ impl Link {
 
         // Tacx's FE-C tunnel is only used when the trainer has no standard FTMS service.
         let tacx_rx = if ibd.is_some() { None } else { tacx_rx };
+        // A device offering several services is listed as the most capable thing it is: a
+        // trainer with power and heart rate is a trainer. Its other readings are still used.
         let kind = if ibd.is_some() || tacx_rx.is_some() {
             DeviceKind::Trainer
         } else if power.is_some() {
@@ -435,6 +461,8 @@ impl Link {
                 obc_buttons.is_some()
             ),
         );
+        // Every measurement the device offers is subscribed, not only the one its kind suggests:
+        // the hub picks the best source for each metric across all devices.
         for c in [&ibd, &tacx_rx, &power, &hr, &csc].into_iter().flatten() {
             if let Err(e) = step(STEP_TIMEOUT, "subscribing to its measurements", p.subscribe(c)).await? {
                 diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
@@ -464,6 +492,7 @@ impl Link {
                 Err(stalled) => return Err(stalled.into()),
             }
         } else if let (Some(tx), true) = (&tacx_tx, tacx_rx.is_some()) {
+            // The tunnel needs no set-up: pages written to it go straight to the trainer.
             control = Some((tx.clone(), Dialect::TacxFec));
         }
 
@@ -514,6 +543,8 @@ impl Link {
             d.controllable = controllable;
             d.status = DeviceStatus::Connected;
         });
+        // Spec: crank revolutions are 16 bits and wheel revolutions 32 bits in both profiles;
+        // event times tick at 1/1024 s, except the Cycling Power wheel time at 1/2048 s.
         Ok(Session {
             notifications,
             control,
@@ -535,6 +566,8 @@ impl Link {
             }
             self.devices.set_status(&self.id, DeviceStatus::Searching);
             // Sensors drop out when they sleep or the trainer power-cycles; retry until removed.
+            // The 3 s pause is a judgement call: soon enough that a short dropout mid-ride is
+            // barely noticed, long enough not to hammer a device that is switched off.
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                 _ = self.stop_rx.changed() => break,
@@ -557,6 +590,7 @@ impl Link {
 
     /// Returns true when the device was removed by the user, false when the link dropped.
     async fn pump(&mut self, mut s: Session) -> bool {
+        // Judgement call: a dropout is noticed within 2 s, and the check is cheap.
         let mut liveness = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
@@ -600,6 +634,8 @@ impl Link {
             (Dialect::Ftms, TrainerCommand::TargetPower(w)) => vec![ftms_target_power(w).to_vec()],
             (Dialect::Ftms, TrainerCommand::UserConfig { .. }) => vec![],
             // Each FE-C page travels as a whole ANT "acknowledged data" message on channel 5.
+            // Channel 5 came with the first version and has worked with Tacx's tunnel since;
+            // there's no record of it being checked against Tacx's documentation.
             (Dialect::TacxFec, cmd) => fec_pages(cmd).into_iter().map(|page| encode_message(msg::ACKNOWLEDGED_DATA, &[&[5u8][..], &page[..]].concat())).collect(),
         };
         for packet in packets {
@@ -634,6 +670,7 @@ impl Link {
             })
         } else if n.uuid == Uuid::from_u128(CHR_TACX_NOTIFY) {
             // Payload is a whole ANT message: SYNC, len, id, channel, 8-byte page, checksum.
+            // Only the page is used; anything shorter or not starting with SYNC is ignored.
             (v.len() >= 12 && v[0] == 0xa4).then(|| <[u8; 8]>::try_from(&v[4..12]).ok()).flatten().and_then(|page| decode_fec(&page))
         } else if n.uuid == Uuid::from_u128(CHR_OBC_BUTTONS) {
             // Presses are tracked outside a ride too, so a button held when one starts doesn't count as a press.
