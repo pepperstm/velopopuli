@@ -1,4 +1,8 @@
 //! A simulated rider + smart trainer, for trying the app (and developing it) without hardware.
+//!
+//! It goes through the same registry and hub as a real trainer, so a demo ride exercises the
+//! whole ride path, and it is what the smoke harness rides. None of its numbers model a real
+//! rider closely; they are judgement calls meant to look plausible on screen.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,6 +69,7 @@ impl DemoRider {
             let mut hr = 95.0f64;
             let mut phase = 0.0f64;
             while !stop.load(Ordering::Relaxed) {
+                // Four readings a second, like a real ANT+ or Bluetooth trainer.
                 std::thread::sleep(Duration::from_millis(250));
                 phase += 0.25;
                 let s = *state.lock().unwrap();
@@ -73,6 +78,7 @@ impl DemoRider {
                 let wobble = 1.0 + 0.04 * (phase * 0.9).sin() + 0.03 * (phase * 2.3).sin();
                 let power = (s.erg.unwrap_or(s.target * terrain) * wobble).max(0.0);
                 let cadence = if power > 5.0 { 88.0 - (s.grade * 220.0).clamp(-8.0, 22.0) + 2.0 * (phase * 0.5).sin() } else { 0.0 };
+                // Heart rate drifts towards a level set by power, two thirds of the way in about 30 s.
                 hr += (90.0 + power * 0.36 - hr) * 0.008;
                 devices.report(DEMO_ID, Readings { power: Some(power), cadence: Some(cadence), hr: Some(hr.round()), wheel_speed: None });
             }
