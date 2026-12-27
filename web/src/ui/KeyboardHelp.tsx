@@ -1,3 +1,6 @@
+// The keyboard shortcuts overlay, built from the same shortcut list the keys are handled from
+// (`shortcuts.ts`), so it can't drift from what the keys do.
+
 import { useEffect } from 'react'
 import { api } from '../state'
 import { keyName, type ShortcutSection } from './shortcuts'

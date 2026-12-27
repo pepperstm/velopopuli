@@ -1,3 +1,7 @@
+// The Settings screen. Each change is saved straight away, and a ride in progress picks it up
+// (`App.tsx` passes every change to `api.ride.updateSettings`). Connectors draw their own setup from what Rust describes
+// (`connectors::ConnectorInfo`), so adding a service needs no change here.
+
 import { useEffect, useState } from 'react'
 import { errorText } from '../bridge'
 import * as sound from '../core/sound'

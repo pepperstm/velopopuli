@@ -1,3 +1,7 @@
+// The Find a route screen: a Leaflet map for planning a route with BRouter (waypoints, routing
+// styles, loops), place search, classic climbs, waymarked routes from OpenStreetMap, and routes
+// from connected services. All routing and fetching is done in Rust (`src-tauri/src/geo.rs`).
+
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'

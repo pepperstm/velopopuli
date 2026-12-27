@@ -1,3 +1,8 @@
+// The ride screen: starts the session in Rust, draws the world (three.js, or the native renderer
+// under a transparent page), and shows the HUD from `ride:state` events (20 a second). Between
+// events the rider is moved on by their speed, so motion stays smooth at any refresh rate. Keys,
+// on-screen buttons and controller presses all end up in the same `api.ride.*` calls.
+
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorText } from '../bridge'
 import { distUnit, distValue, fmtDist, fmtEle, fmtTime, gradeColor, powerZone, speedUnit, speedValue, zoneColor } from '../core/fmt'

@@ -13,6 +13,7 @@ import type { Look } from './weather'
  */
 
 const POSES = 6
+/** Must match `Vertex` in `src-tauri/src/native/mod.rs` (position, normal, colour, uv). */
 const FLOATS_PER_VERTEX = 11
 
 interface LabelDef {

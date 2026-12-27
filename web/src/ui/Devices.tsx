@@ -1,3 +1,7 @@
+// The Devices screen: Bluetooth search and connecting, the ANT+ stick, remembered sensors, the
+// demo rider, and each device's live readings. The connecting itself is in
+// `src-tauri/src/devices`; this screen only asks and shows.
+
 import { useEffect, useState } from 'react'
 import { errorText, platform } from '../bridge'
 import { api, refreshDevices, useDevices } from '../state'

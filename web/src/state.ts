@@ -1,10 +1,18 @@
+// State shared across screens: the settings (stored in Rust, merged over the defaults here),
+// the device list (kept live from `devices:changed` events), and `useStored` for any other
+// store key. Two small things live only in the page (`localStorage`): the theme, so the next
+// launch can paint in it before Rust has answered, and the overlay's opacity.
+
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from './bridge'
 import { DEFAULT_SETTINGS, type Badge, type DevicesSnapshot, type Settings, type Theme } from './types'
 
 export { api }
 
-/** Stored settings layered over the defaults, so new options appear in old profiles. */
+/**
+ * Stored settings layered over the defaults, so new options appear in old profiles.
+ * Every nested group must be listed below, or an old profile loses that group's new options.
+ */
 export function mergeSettings(stored: Partial<Settings> | null): Settings {
   const { stravaAutoUpload, ...s } = (stored ?? {}) as Partial<Settings> & { stravaAutoUpload?: boolean }
   return {

@@ -1,3 +1,6 @@
+// The fitness part of the Progress screen: power curve, FTP and zones, and the training-load
+// chart. The figures come from Rust (`api.fitness`, built on `crates/core/src/fitness.rs`).
+
 import { useEffect, useState } from 'react'
 import { distUnit, distValue, fmtDist } from '../core/fmt'
 import { api, useSettings } from '../state'
