@@ -18,6 +18,7 @@ pub const FORD_DEPTH: f64 = 0.3;
 /// How far below the trail's surface either side the water stands.
 pub(super) const FORD_WATER: f64 = 0.1;
 /// Rolling resistance through a ford, as a multiple of the base (wet stones and water).
+/// This and the speed limit below change what the rider feels; both are judgement calls from #28.
 pub const FORD_ROLLING: f64 = 6.0;
 /// The fastest a rider goes through a ford, in m/s (12 km/h).
 pub const FORD_MAX_SPEED: f64 = 12.0 / 3.6;

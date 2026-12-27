@@ -1,3 +1,9 @@
+// The three.js world for the ride screen: sky, light and haze, the route's road and its
+// structures, barriers, the other riders and their name signs, and the cameras. Everything it
+// draws is built in Rust (see `crates/core/src/world`); this file asks for the buffers and
+// uploads them. The native renderer (`src-tauri/src/native`) draws the same things on macOS,
+// so a change to what's drawn here usually needs the same change there.
+
 import * as THREE from 'three'
 import { Barriers } from './barriers'
 import { createRenderer } from './gl'

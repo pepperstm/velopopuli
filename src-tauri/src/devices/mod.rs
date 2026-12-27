@@ -1,4 +1,12 @@
 //! Connected sensors: the shared registry plus one module per transport.
+//!
+//! Each transport owns its devices in its own task or thread: `ble` one async task per
+//! peripheral, `ant` one thread for the whole USB stick, `sim` one thread for the demo rider.
+//! [`Devices`] only holds what every transport has in common: the hub of readings from
+//! `velopopuli_core::devices`, and a [`Handle`] per device, so the session can command the
+//! trainer or remove a device without knowing how it is connected. Every change is pushed to
+//! the page as a `devices:changed` event with a full [`DevicesSnapshot`], which is small, so
+//! the page never has to merge partial updates.
 
 pub mod ant;
 pub mod ble;
@@ -14,8 +22,11 @@ use velopopuli_core::devices::{DeviceInfo, DeviceKind, DeviceStatus, Hub, Readin
 
 use crate::{diag, now_ms};
 
-/// How the registry reaches the task or thread that owns a device.
+/// How the registry reaches the task or thread that owns a device. Plain closures, so the
+/// registry stays the same whichever transport a device came from.
 pub struct Handle {
+    /// `None` when the transport can't command this device (an ANT+ sensor that isn't FE-C).
+    /// Every Bluetooth device has one; commands only go to a device marked `controllable`.
     pub control: Option<Box<dyn Fn(TrainerCommand) + Send + Sync>>,
     pub stop: Box<dyn Fn() + Send + Sync>,
 }
@@ -51,7 +62,8 @@ pub struct KnownBle {
     pub problem: Option<String>,
 }
 
-/// The sensors to reconnect at launch, kept in the store as `devices`.
+/// The sensors to reconnect at launch, kept in the store as `devices` (#79). Every field is
+/// `#[serde(default)]` so a store written by an older version still loads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Remembered {
     #[serde(default)]
@@ -163,6 +175,8 @@ impl Devices {
         let _ = self.app.emit("devices:changed", self.snapshot());
     }
 
+    /// Returns false, and drops `handle`, when a device with the same id is already listed:
+    /// the rider picked it twice, or a remembered sensor was heard while being added by hand.
     pub fn add(&self, info: DeviceInfo, handle: Handle) -> bool {
         let id = info.id.clone();
         diag::event("dev", format!("dev={id} name={:?} transport={:?} kind={:?} status={:?} added", info.name, info.transport, info.kind, info.status));

@@ -113,7 +113,9 @@ impl T {
 type Field = (u8, T, Option<f64>);
 
 /// Seconds between the Unix epoch and the FIT epoch (1989-12-31T00:00:00Z).
+/// Spec: FIT timestamps count seconds from 1989-12-31 00:00 UTC, this many seconds after the Unix epoch.
 const FIT_EPOCH: i64 = 631_065_600;
+/// Spec: FIT positions are in semicircles, 2³¹ of them to 180°.
 const SEMICIRCLES: f64 = 2_147_483_648.0 / 180.0;
 
 const CRC_TABLE: [u16; 16] = [0x0000, 0xcc01, 0xd801, 0x1400, 0xf001, 0x3c00, 0x2800, 0xe401, 0xa001, 0x6c00, 0x7800, 0xb401, 0x5000, 0x9c01, 0x8801, 0x4400];
@@ -264,6 +266,8 @@ pub fn encode_fit(samples: &[FitSample], s: &FitSession) -> Vec<u8> {
     let elapsed_ms = (end - start) * 1000.0;
 
     // file_id: type=activity, manufacturer=development
+    // Spec: global message 0, type 4 = activity, manufacturer 255 = development. The serial
+    // number is a uint32z, which can't be 0, hence the +1.
     w.message(0, 0, &[(0, T::Enum, Some(4.0)), (1, T::U16, Some(255.0)), (2, T::U16, Some(1.0)), (3, T::U32z, Some(start % 4_294_967_294.0 + 1.0)), (4, T::U32, Some(start))]);
     // developer_data_id + field_description: declares the per-record `target_power` developer
     // field (index 0, field 0). Readers that don't know it skip it by the sizes in the definition.

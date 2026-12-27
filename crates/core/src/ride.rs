@@ -1,4 +1,10 @@
 //! The simulation and recorder for one ride.
+//!
+//! [`RideEngine::tick`] is called 50 times a second by the app (`src-tauri/src/session.rs`)
+//! with the merged sensor reading. It moves the rider with `crate::physics`, moves the rivals
+//! (ghosts replay a trace, pace riders ride the same physics, group riders are set from the
+//! relay), records one sample a second for the FIT file, and tracks climbs, segments, laps
+//! and the workout. It does no I/O, so whole rides are unit-tested in `tests/core.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -21,6 +27,8 @@ pub struct RideInput {
     pub hr: Option<f64>,
 }
 
+// The freewheel thresholds are from #140 (fixing #114). They are judgement calls, tested with
+// the demo rider and unit tests; no tuning on a real trainer is recorded.
 /// Below this cadence (rpm) the rider has stopped pedalling.
 const COAST_RPM: f64 = 10.0;
 /// With the cranks still, power under this is the trainer's flywheel spinning down, not the rider.
@@ -201,7 +209,7 @@ pub struct RideProgress {
     bots: BTreeMap<String, f64>,
 }
 
-/// A manual lap shorter than this is ignored, so a double press doesn't make an empty lap.
+/// A manual lap shorter than this is ignored, so a double press doesn't make an empty lap (#133).
 const MIN_MANUAL_LAP_S: usize = 3;
 
 const BOT_NAMES: [&str; 5] = ["Tempo Tom", "Steady Sam", "Punchy Pia", "Diesel Dana", "Rocket Ro"];
@@ -325,6 +333,8 @@ impl RideEngine {
                     color: BOT_COLORS[i % BOT_COLORS.len()],
                     distance: 0.0,
                     speed: 0.0,
+                    // A 75 kg rider on an 8.5 kg bike (judgement call), so a pace rider's W/kg
+                    // rides like it would for a typical rider.
                     power: wkg * 75.0,
                     mass: 75.0 + 8.5,
                     trace: None,
@@ -418,6 +428,7 @@ impl RideEngine {
             self.power = 0.0;
             self.pedalling_for = 0.0;
         } else {
+            // Capped like `dt` below, so a stall doesn't count as pedalling.
             self.pedalling_for += dt.min(0.25);
         }
         let input = RideInput { power: self.power, ..input };
@@ -426,6 +437,7 @@ impl RideEngine {
             self.mark_lap(LapTrigger::Time);
         }
         // Hold the bike still until the rider pedals, even if the start points downhill.
+        // 0.3 m/s (about 1 km/h) and 5 W are judgement calls: "stopped" and "not pedalling".
         if self.speed < 0.3 && input.power < 5.0 {
             self.speed = 0.0;
             self.moving = false;
@@ -576,7 +588,8 @@ impl RideEngine {
             self.n_cad += 1;
             self.max_cad = self.max_cad.max(cad);
         }
-        // Normalised power: 4th-power mean of the 30 s rolling average.
+        // Normalised power: 4th-power mean of the 30 s rolling average. This is Coggan's published
+        // definition, so the figure matches what training sites compute from the FIT file.
         self.window.push(power);
         if self.window.len() > 30 {
             self.window.remove(0);
@@ -593,6 +606,8 @@ impl RideEngine {
             match &mut self.seg_state[i] {
                 SegState::Waiting => {
                     // Only time a segment ridden from its start, not one joined part-way.
+                    // 40 m (a judgement call) allows for where the rider is first seen past the start:
+                    // the route's sampling and a tick or two at speed.
                     if self.distance >= seg.start && self.distance < seg.end && self.distance - seg.start < 40.0 {
                         self.seg_state[i] = SegState::Active { entered: self.elapsed, splits: vec![0.0] };
                     } else if self.distance >= seg.end {
@@ -884,6 +899,9 @@ impl RideEngine {
         if self.finished || self.user_paused {
             0.0
         } else {
+            // A rougher surface's extra rolling resistance goes to the trainer as extra gradient
+            // (the same force, m·g·Δcrr), not in the protocols' Crr field: every trainer follows
+            // the gradient, but not all of them honour Crr (#9).
             trainer.trainer_grade(self.pos.grade) + self.crr_at(self.distance) - self.params.crr
         }
     }
@@ -977,6 +995,8 @@ impl RideEngine {
         self.joules / 1000.0
     }
 
+    /// Training Stress Score, by its usual definition: hours × intensity factor² × 100, where
+    /// the intensity factor is NP / FTP.
     pub fn tss(&self) -> f64 {
         if self.ftp <= 0.0 || self.elapsed <= 0.0 {
             return 0.0;

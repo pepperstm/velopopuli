@@ -1,8 +1,13 @@
 //! Fitness tracking: best efforts, FTP estimates, power zones and training load.
+//!
+//! These follow the conventions most training software shares (Coggan's power zones, the
+//! 42/7-day training-load model, 95 % of 20 minutes for FTP), so the numbers mean the same
+//! here as on the sites riders upload to.
 
 use serde::{Deserialize, Serialize};
 
-/// Effort lengths (seconds) kept for each ride's power curve.
+/// Effort lengths (seconds) kept for each ride's power curve. The usual set of durations on a
+/// power curve; 1200 s and 3600 s are also what the FTP estimate needs.
 pub const CURVE_DURATIONS: [u32; 10] = [5, 15, 30, 60, 120, 300, 600, 1200, 2400, 3600];
 
 /// Best average power for each of [`CURVE_DURATIONS`] (0 where the ride was shorter).
@@ -40,10 +45,12 @@ pub fn estimate_ftp(curve: &[f64], ramp_test: bool) -> Option<FtpEstimate> {
     if ramp_test {
         options.push((at(60) * 0.75, "75% of your best minute in the ramp test"));
     }
+    // Under 50 W is no real effort (a ride spent mostly stopped); judgement call.
     options.into_iter().filter(|(w, _)| *w > 50.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(w, m)| FtpEstimate { watts: w.round(), method: m.into() })
 }
 
-/// Coggan power zone (1–7) for a power at a given FTP.
+/// Coggan power zone (1–7) for a power at a given FTP. The limits are Coggan's published levels
+/// as fractions of FTP.
 pub fn power_zone(power: f64, ftp: f64) -> u8 {
     if ftp <= 0.0 {
         return 1;
@@ -63,7 +70,8 @@ pub struct LoadDay {
     pub fitness: f64,
     /// Acute training load ("fatigue"), a 7-day exponential average.
     pub fatigue: f64,
-    /// Fitness minus yesterday's fatigue ("form").
+    /// Yesterday's fitness minus yesterday's fatigue ("form"), as training software usually
+    /// shows it: how fresh the rider was coming into the day.
     pub form: f64,
 }
 
@@ -71,6 +79,9 @@ pub struct LoadDay {
 pub fn training_load(rides: &[(i64, f64)], today: i64) -> Vec<LoadDay> {
     let Some(first) = rides.iter().map(|r| r.0).min() else { return Vec::new() };
     let (mut ctl, mut atl) = (0.0f64, 0.0f64);
+    // Exponential averages with 42- and 7-day time constants. `1 - e^(-1/n)` is the exact daily
+    // factor for an average with time constant n. Some software uses `1/n` instead, which makes
+    // fatigue a few percent higher, so the figures may not match another site's exactly.
     let (kc, ka) = (1.0 - (-1.0f64 / 42.0).exp(), 1.0 - (-1.0f64 / 7.0).exp());
     (first..=today.max(first))
         .map(|day| {
