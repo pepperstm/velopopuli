@@ -6,7 +6,10 @@ use std::collections::HashMap;
 
 use crate::gpx::Route;
 
+/// Spec: Terrarium tiles are 256 × 256 pixels.
 pub const TILE: usize = 256;
+/// The most tiles fetched for one route; the zoom is lowered until the route fits. Judgement
+/// call: a few megabytes of downloads at most, however long the route.
 const MAX_TILES: usize = 64;
 /// How far to either side of the road real terrain is wanted, in metres — far
 /// enough to cover the mountains on the horizon.
