@@ -1,5 +1,11 @@
 //! Segments (timed stretches of the route, from the route's own climbs or from
 //! Strava) and putting other GPS tracks onto the route, for segments and ghosts.
+//!
+//! Matching a GPS track to a route needs tolerances everywhere: how far off the route a point may
+//! be (25 to 60 m), how far ahead to look (60 to 400 m), how long a track may leave the route
+//! before it has gone for good. None of these were measured. They are judgement calls sized for
+//! consumer GPS, which is usually within ten metres or so, and for the simplified shapes
+//! services send. The tests in `tests/features.rs` pin the behaviour; re-run them after tuning.
 
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +136,7 @@ pub fn follow_track(route: &Route, points: &[(f64, f64)], tolerance: f64) -> Vec
                 nearest(route, x, z, at, at + ahead).filter(|h| h.1 <= tolerance)?
             } else {
                 // Where the track first meets the route, take the earliest pass along it: on a loop
-                // a ride starting near the start/finish is at the start, not already at the finish.
+                // a ride starting near the start/finish is at the start, not already at the finish (#73).
                 (0..route.n).step_by(ahead).find_map(|from| nearest(route, x, z, from, from + ahead + 1).filter(|h| h.1 <= tolerance))?
             };
             found_once = true;
@@ -235,6 +241,8 @@ pub fn place_segment(route: &Route, shape: &[(f64, f64)], length: f64) -> Option
         }
         let (lx, lz) = route.to_local(last.0, last.1);
         let close_at_end = nearest(route, lx, lz, (end / route.step) as usize, (end / route.step) as usize + 3).is_some_and(|h| h.1 <= 25.0);
+        // The placed length must be within 15 % + 20 m of the segment's own length: enough slack
+        // for a different GPS line, not enough to accept a shortcut or a detour.
         if ok && close_at_end && end - start > 0.0 && ((end - start) - length).abs() <= length * 0.15 + 20.0 {
             return Some((start, end));
         }
@@ -271,6 +279,7 @@ pub fn ghost_trace(route: &Route, track: &[(f64, f64, f64)]) -> Option<Vec<f64>>
             }
             None => {
                 missing += 1.0;
+                // Off the route for more than 30 points (about 30 s on a 1 Hz recording): it left.
                 if missing > 30.0 {
                     break;
                 }
@@ -317,6 +326,8 @@ pub fn pick_photos(route: &Route, candidates: &[PhotoCandidate], spacing: f64) -
     for (id, lat, lon, bearing, url, captured_at) in candidates {
         let (x, z) = route.to_local(*lat, *lon);
         let Some((d, off)) = nearest(route, x, z, 0, route.n) else { continue };
+        // Taken from the road itself (12 m), and looking along it within 50° either way: photos
+        // from side streets or pointing at a hedge aren't worth showing.
         if off > 12.0 {
             continue;
         }
