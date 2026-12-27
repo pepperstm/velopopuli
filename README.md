@@ -72,6 +72,7 @@ Be aware of what has and has not been proven:
 | Strava segments and ghosts from Strava | Matching is unit-tested; segments and ghost imports haven't yet been confirmed against the live API |
 | Signposted road routes | Listed from the live Overpass API (UK National Cycle Network and regional routes); clipping a long route to the area searched is unit-tested |
 | Remembered sensors | The saved list and the Devices notice checked with the smoke harness; reconnecting at launch not yet confirmed with real sensors |
+| Wahoo's own trainer control | Encoding and replies unit-tested. A KICKR SNAP (firmware 2.3.63) on Windows 11 connected as a trainer and accepted gradient and ERG commands. Older KICKRs not tried |
 | Linux Bluetooth connecting | A Linux user's sensor failed to connect while the app was scanning (#70); 0.3.10 stops the scan first, and the rider confirmed their XOSS speed sensor works with it |
 | Smooth bends and lean | Unit-tested (the heading turns smoothly through corners); checked by eye on Alpe d'Huez with the demo rider |
 | Street-level photos | Selection unit-tested and a bad token is reported correctly; not tried with a real Mapillary token |
@@ -130,7 +131,7 @@ To inspect a recorded ride: `cargo run -p velopopuli-core --example fitinfo -- p
 
 ### Bluetooth
 
-**Devices → Add Bluetooth device…** finds nearby trainers, sensors and controllers. Supported: FTMS smart trainers (Wahoo, Elite, Saris, Zwift, JetBlack and most others made since ~2018), Tacx trainers using FE-C over Bluetooth, Cycling Power meters, heart-rate monitors, speed/cadence sensors, and [OpenBikeControl](https://openbikecontrol.org) handlebar controllers.
+**Devices → Add Bluetooth device…** finds nearby trainers, sensors and controllers. Supported: FTMS smart trainers (Wahoo, Elite, Saris, Zwift, JetBlack and most others made since ~2018), Tacx trainers using FE-C over Bluetooth, Wahoo trainers with only Wahoo's own control (KICKR SNAP, older KICKRs), Cycling Power meters, heart-rate monitors, speed/cadence sensors, and [OpenBikeControl](https://openbikecontrol.org) handlebar controllers.
 
 To pair a device:
 
@@ -144,7 +145,6 @@ If a device drops out (it goes to sleep, the trainer is switched off) it shows *
 
 - **macOS:** the first search asks for Bluetooth permission.
 - **Linux:** needs BlueZ running.
-- Not supported: older Wahoo KICKRs that only speak Wahoo's proprietary protocol (use ANT+ FE-C for those).
 
 ### Handlebar controllers (OpenBikeControl)
 
@@ -210,7 +210,7 @@ Your browser opens for approval. The key and tokens are stored in the system key
 - Hardware testing across trainers and sensors; pairing to specific ANT+ devices; multiple devices per type
 - Native renderer: Windows and Linux, and making it the default
 - More from OpenStreetMap: mapped roof shapes, other land cover (farmland, rock, glaciers), mapped leaf types, squares and car parks
-- Wahoo legacy protocol and steering; Di2 and Zwift Click/Play controllers as shifters for virtual gears without a bridge
+- Wahoo steering; Di2 and Zwift Click/Play controllers as shifters for virtual gears without a bridge
 
 ### Riding a real road, not a closed course
 
