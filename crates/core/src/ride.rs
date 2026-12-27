@@ -899,6 +899,9 @@ impl RideEngine {
         if self.finished || self.user_paused {
             0.0
         } else {
+            // A rougher surface's extra rolling resistance goes to the trainer as extra gradient
+            // (the same force, m·g·Δcrr), not in the protocols' Crr field: every trainer follows
+            // the gradient, but not all of them honour Crr (#9).
             trainer.trainer_grade(self.pos.grade) + self.crr_at(self.distance) - self.params.crr
         }
     }
