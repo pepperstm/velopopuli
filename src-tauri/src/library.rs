@@ -35,6 +35,8 @@ fn meta(w: &Workout, built_in: bool) -> WorkoutMeta {
         let (a, b) = match s.kind {
             velopopuli_core::workout::StepKind::Power => (s.from, s.to),
             velopopuli_core::workout::StepKind::Free => (0.6, 0.6),
+            // Only for the picture. `Workout::stress` counts an all-out step as 150 %; the two
+            // needn't match.
             velopopuli_core::workout::StepKind::Max => (1.6, 1.6),
         };
         shape.push([t, a]);

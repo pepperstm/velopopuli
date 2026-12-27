@@ -141,7 +141,8 @@ pub fn build(settings: &serde_json::Value, devices: &serde_json::Value, note: &s
     if let Some(f) = log.file.lock().unwrap().as_mut() {
         let _ = f.flush();
     }
-    // Logs from the last two days, newest first, within the size budget.
+    // Logs from the last two days, newest first, within the size budget. Two days is a judgement
+    // call: long enough to include a ride from yesterday, short enough to keep the report small.
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
     let mut texts: Vec<(String, String)> = Vec::new();
     let mut budget = budget;

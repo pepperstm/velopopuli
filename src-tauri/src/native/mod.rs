@@ -26,12 +26,15 @@ use wgpu::util::DeviceExt;
 
 use host::HostView;
 
+/// 4× multisampling: every Metal GPU supports it, and it smooths the road and wire edges.
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Per-draw uniforms sit at this stride in one buffer.
+/// Per-draw uniforms sit at this stride in one buffer. Spec: 256 bytes is wgpu's default
+/// minimum alignment for uniform buffer offsets.
 const DRAW_STRIDE: u64 = 256;
 const MAX_DRAWS: u64 = 64;
 const MAX_IN_FLIGHT: usize = 6;
+/// About 60 frames a second. Judgement call: smooth on ordinary screens.
 const FRAME: Duration = Duration::from_micros(16_000);
 
 /// Rain and snow fill a box this wide and tall around the camera (as in shader.wgsl).
@@ -502,6 +505,8 @@ struct Chunk {
 }
 
 /// Vertex positions are uploaded relative to this, and redone when the rider gets far from it.
+/// The GPU works in 32-bit floats, which lose precision far from the origin (the world would
+/// shimmer tens of kilometres out); rebasing every 4 km (a judgement call) keeps it well clear.
 const REBASE_M: f64 = 4000.0;
 
 fn grid_indices(cells: usize) -> Vec<u32> {

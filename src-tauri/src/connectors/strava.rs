@@ -25,6 +25,8 @@ use velopopuli_core::segments::decode_polyline;
 
 /// The connector id, and the keychain entry name the tokens have always been kept under.
 pub const ID: &str = "strava";
+/// The loopback port the sign-in redirect comes back to. Any free port would do: Strava checks
+/// only the callback domain set in the rider's own API app (localhost), not the port.
 const PORT: u16 = 53682;
 
 pub struct Strava;
@@ -250,6 +252,7 @@ async fn access_token(ctx: &Ctx) -> Result<String, String> {
     let mut creds = load(ctx);
     let refresh = creds.refresh_token.clone().ok_or("Not connected to Strava.")?;
     if let (Some(token), Some(expires)) = (&creds.access_token, creds.expires_at) {
+        // Refresh two minutes early, so a token can't run out during the request it's used for.
         if expires > now_ms() / 1000 + 120 {
             return Ok(token.clone());
         }
@@ -294,6 +297,7 @@ async fn upload(ctx: &Ctx, req: &UploadRequest) -> Result<u64, String> {
         if let Some(id) = json["activity_id"].as_u64() {
             return Ok(id);
         }
+        // Strava processes an upload in the background; poll for up to a minute (a judgement call).
         tokio::time::sleep(Duration::from_secs(2)).await;
         let Some(upload_id) = json["id"].as_u64() else { break };
         if let Ok(poll) = http.get(format!("https://www.strava.com/api/v3/uploads/{upload_id}")).bearer_auth(&token).send().await {

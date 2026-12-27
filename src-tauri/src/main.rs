@@ -1,3 +1,14 @@
+//! The VeloPopuli app: a Tauri 2 shell around `velopopuli_core`. Rust decides, the page draws:
+//! everything that computes, or talks to hardware or the network, is in this crate or the core,
+//! and the page (`web/`) only shows what it is told and sends back what the rider pressed.
+//!
+//! Where things are: `commands` is every call the page can make, each a thin adapter;
+//! `session` runs a ride; `devices` connects trainers and sensors; `mapdata`, `terrain`, `geo`
+//! and `photos` fetch and cache what the world is built from; `connectors` are the services a
+//! ride is uploaded to; `store` and `secrets` keep data and credentials; `diag` keeps the logs
+//! riders send in reports; `native` is the optional Metal renderer on macOS. The developer pages
+//! (docs/developers) explain each in full.
+
 // No console window alongside the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
