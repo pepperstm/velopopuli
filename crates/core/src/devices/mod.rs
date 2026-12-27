@@ -25,7 +25,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
-    /// Can be told what to do (FTMS, Tacx FE-C over Bluetooth, or ANT+ FE-C). Only one is commanded at a time: see [`Hub::trainer`].
+    /// Can be told what to do (FTMS, Tacx FE-C over Bluetooth, Wahoo's own control, or ANT+ FE-C). Only one is commanded at a time: see [`Hub::trainer`].
     Trainer,
     Power,
     Hr,
@@ -70,8 +70,8 @@ pub enum TrainerCommand {
     Simulation { grade: f64, crr: f64, cw: f64 },
     /// ERG mode: hold this many watts.
     TargetPower(f64),
-    /// The masses the trainer's own simulation should use. Only FE-C takes them (page 55); FTMS has
-    /// no such command, so for FTMS it is dropped.
+    /// The masses the trainer's own simulation should use. FE-C takes them as page 55 and Wahoo's
+    /// control inside its simulation set-up (#146); FTMS has no such command, so for FTMS it is dropped.
     UserConfig { rider_kg: f64, bike_kg: f64 },
 }
 
