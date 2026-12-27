@@ -59,6 +59,7 @@ pub struct RoutePos {
     pub lon: f64,
 }
 
+/// The Earth's mean radius (IUGG), metres.
 const EARTH_R: f64 = 6_371_008.8;
 pub const M_PER_DEG: f64 = EARTH_R * std::f64::consts::PI / 180.0;
 
@@ -152,6 +153,7 @@ pub fn parse_gpx_track_times(text: &str) -> Result<Vec<(f64, f64, f64)>, String>
             Some((parse_iso_time(time)?, lat, lon))
         })
         .collect();
+    // Judgement call: fewer than ten timed points can't make a usable ghost.
     if points.len() < 10 {
         return Err("This GPX file has no timed track — it needs to be a recorded ride, not a planned route.".into());
     }
@@ -187,6 +189,9 @@ fn box_smooth(src: &[f32], radius: usize, wrap: bool) -> Vec<f32> {
         .collect()
 }
 
+/// Climb category from length (m) × average gradient (%): the same score and thresholds that are
+/// widely used for Strava's climb categories (8000 for cat 4 up to 80 000 for HC), so a rider's
+/// climbs get the categories they know.
 fn categorise(length: f64, avg_grade: f64) -> &'static str {
     let score = length * avg_grade * 100.0;
     match score {
@@ -199,6 +204,9 @@ fn categorise(length: f64, avg_grade: f64) -> &'static str {
     }
 }
 
+/// Finds climbs: a stretch starting at 2 % or more that gains at least 30 m over at least 400 m
+/// at an average of 3 % or more. All four numbers, and the 10 m descent and 300 m plateau that end
+/// a climb, are judgement calls: they keep bridges and short ramps out and real climbs in.
 fn detect_climbs(route: &Route) -> Vec<Climb> {
     let (ele, grade, n, step) = (&route.ele, &route.grade, route.n, route.step);
     let mut climbs = Vec::new();
@@ -240,8 +248,11 @@ impl Route {
         // filter approximate a Gaussian and stop the trainer resistance twitching.
         let radius = ((smooth_m / step).round() as usize).max(1);
         // On a loop the start and finish are the same place and must end up at the same height.
+        // 15 m apart and 5 m of height are judgement calls: within GPS error of the same spot.
         self.closed = (self.x[0] - self.x[n - 1]).hypot(self.z[0] - self.z[n - 1]) < 15.0 && (self.ele[0] - self.ele[n - 1]).abs() < 5.0;
         self.ele = box_smooth(&box_smooth(&self.ele, radius, self.closed), radius, self.closed);
+        // Gradient over ±10 m (a judgement call), short enough to catch a ramp, long enough to
+        // smooth out what's left of the noise.
         let k = ((10.0 / step).round() as usize).max(1);
         let (mut ascent, mut descent) = (0.0f64, 0.0f64);
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -249,6 +260,8 @@ impl Route {
             let a = i.saturating_sub(k);
             let b = (i + k).min(n - 1);
             let g = if b > a { (self.ele[b] - self.ele[a]) as f64 / ((b - a) as f64 * step) } else { 0.0 };
+            // Judgement call: hardly any road is steeper than 25 % over 20 m, so anything beyond
+            // is almost always an elevation glitch, and would hit the trainer hard.
             self.grade[i] = g.clamp(-0.25, 0.25) as f32;
             if i > 0 {
                 let d = (self.ele[i] - self.ele[i - 1]) as f64;
@@ -393,12 +406,15 @@ impl Direction {
     }
 }
 
+/// Builds a route sampled every 5 m. Judgement call: fine enough for corners and short ramps,
+/// coarse enough that a 200 km route is only 40 000 samples.
 pub fn build_route(name: &str, raw: &[RawPoint]) -> Result<Route, String> {
     build_route_with_step(name, raw, 5.0)
 }
 
 pub fn build_route_with_step(name: &str, raw: &[RawPoint], step: f64) -> Result<Route, String> {
-    // Drop stationary duplicates so every segment has a direction.
+    // Drop stationary duplicates so every segment has a direction. 0.5 m (a judgement call) is
+    // below any real movement between two GPS points.
     let mut pts: Vec<RawPoint> = Vec::with_capacity(raw.len());
     for p in raw {
         if pts.last().is_none_or(|last| haversine(last.lat, last.lon, p.lat, p.lon) > 0.5) {
