@@ -1,6 +1,9 @@
 //! Rides cut short: while riding, the ride so far is saved every half a minute, so if the app
 //! quits (a crash, a power cut, the window closed by mistake) it can be carried on or saved
 //! on the next launch.
+//!
+//! Added in #135. The saver runs on its own thread next to the simulation (see
+//! `crate::session`); it only takes the engine's lock long enough to copy the progress.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,8 +20,10 @@ use crate::store::Store;
 
 const KEY: &str = "ride-checkpoint";
 /// How often the ride is saved while riding.
+/// Judgement call (#135): at most half a minute of riding is lost.
 const EVERY: Duration = Duration::from_secs(30);
 /// An older checkpoint can still be saved, but not carried on: the rider has moved on.
+/// Three days is a judgement call (#135).
 const CARRY_ON_FOR_MS: u64 = 3 * 24 * 3600 * 1000;
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +97,7 @@ pub fn spawn(dir: PathBuf, request: RideRequest, engine: Arc<Mutex<RideEngine>>,
         let mut saved_samples = 0;
         let mut last = Instant::now();
         while !stop.load(Ordering::SeqCst) {
+            // Wakes often so that `stop` is noticed quickly and ending a ride isn't held up.
             std::thread::sleep(Duration::from_millis(250));
             if last.elapsed() >= EVERY {
                 last = Instant::now();

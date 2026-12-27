@@ -1,5 +1,15 @@
 //! One ride in progress: owns the simulation, drives the trainer, streams
 //! state to the UI and, at the end, writes the recording and updates progress.
+//!
+//! The flow: [`Session::prepare`] loads the route and builds its world (downloading map
+//! and terrain data if needed); [`Session::start`] spawns the simulation thread (`run`) and
+//! the checkpoint saver (`crate::checkpoint`); commands from the page (pause, shift, lap…)
+//! change the shared [`RideEngine`] under its mutex; [`Session::finish`] stops both threads
+//! and calls [`save_ride`]. The engine itself, and everything it computes, is in
+//! `velopopuli_core::ride`; this file only wires it to the devices, the page and the store.
+//!
+//! The simulation runs on a plain thread, not an async task, so a busy async runtime
+//! (downloads, Bluetooth) can't delay a physics tick.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,8 +43,14 @@ use crate::{mapdata, now_ms, terrain};
 
 pub const DEMO_ROUTE_ID: &str = "demo";
 /// Rides shorter than this many seconds aren't worth a file, a history entry or an upload.
+/// (The engine records one sample a second.) Judgement call: a minute.
 pub const MIN_SAMPLES: usize = 60;
+/// 50 Hz physics. Judgement call: smooth enough that speed and position never visibly step,
+/// cheap enough to be nothing next to drawing. The real interval is measured each tick, so a
+/// late wake-up only means a slightly bigger step, not lost time.
 const TICK: Duration = Duration::from_millis(20);
+/// 20 Hz state to the page. Judgement call: faster than any number on screen needs, and the
+/// ride screen glides the rider between states itself (`web/src/ui/Ride.tsx`).
 const EMIT_EVERY: Duration = Duration::from_millis(50);
 
 #[derive(serde::Deserialize)]
@@ -58,6 +74,7 @@ pub struct RideRequest {
     /// Which way to ride the route. A velodrome's track and group rides go forward.
     pub direction: Direction,
     /// Carry on the ride in the checkpoint (whose own request is used instead of this one).
+    /// Not serialised, so the request stored in a checkpoint never asks to resume itself.
     #[serde(skip_serializing)]
     pub resume: bool,
 }
@@ -261,6 +278,7 @@ impl Session {
         let dem_offset = dem.as_ref().map_or(0.0, |d| align_dem_with(&mut route, d, &structures));
         let _ = app.emit("ride:loading", "Building the world…");
 
+        // Bests are kept per direction (`ride_key`): a route ridden reversed is a different ride.
         let pb: Option<PersonalBest> = store.get(&format!("pb-{ride_key}"));
         let route = Arc::new(route);
         let real_terrain = dem.is_some();
@@ -286,6 +304,8 @@ impl Session {
             None => World::with_map(route.clone(), dem, dem_offset, map.scenery.as_ref(), &map.footprints),
         };
         // Automated check only: VP_SMOKE_SURFACE=<0–4> lays the whole route in one surface.
+        // Everything below gated on VP_SMOKE is for the smoke harness (docs/developers/building-and-testing.md)
+        // and prints to stderr so a run's log says what the world contains where.
         if let Some(s) = std::env::var("VP_SMOKE_SURFACE")
             .ok()
             .filter(|_| std::env::var_os("VP_SMOKE").is_some())
@@ -470,6 +490,8 @@ impl Session {
                 devices.snapshot().devices.iter().map(|d| format!("{}({:?},{:?},control={})", d.id, d.kind, d.status, d.controllable)).collect::<Vec<_>>().join(" ")
             ),
         );
+        // Sent once, before the first simulation command, so a trainer that simulates the road
+        // itself (FE-C) uses the rider's real mass from the start.
         devices.command_trainer(TrainerCommand::UserConfig { rider_kg: settings.rider.weight_kg, bike_kg: settings.rider.bike_kg });
 
         let session = Arc::new(Session {
@@ -514,6 +536,7 @@ impl Session {
     /// Makes the workout harder or easier, in steps of 5%.
     pub fn nudge_intensity(&self, delta: f64) {
         let mut engine = self.engine.lock().unwrap();
+        // Judgement call: half to one and a half times the plan covers any sensible adjustment.
         engine.intensity = (engine.intensity + delta).clamp(0.5, 1.5);
     }
 
@@ -555,6 +578,7 @@ impl Session {
     pub fn skip_step(&self) {
         let mut engine = self.engine.lock().unwrap();
         if let Some(pos) = engine.workout_pos() {
+            // Just past the step's end, so the clock lands inside the next step, not on the boundary.
             engine.workout_time += pos.step_left_s + 0.01;
         }
     }
@@ -603,6 +627,7 @@ pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_
     let completed = engine.finished;
     let prev = engine.pb.clone().unwrap_or_default();
     let had_time = prev.time_s > 0.0;
+    // Only a whole ride of the route, ridden the way bests are kept, can set the route's best.
     let is_pb = engine.counts_for_route_best() && (!had_time || engine.elapsed < prev.time_s);
     let mut climbs = prev.climbs.clone();
     for (i, t) in &engine.climb_times {
@@ -618,6 +643,8 @@ pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_
         }
     }
     let pb = if is_pb {
+        // The trace (distance each second) becomes the "best self" ghost. Rounded to 10 cm, which
+        // is plenty for a ghost and keeps the stored JSON short.
         PersonalBest { time_s: engine.elapsed, trace: engine.trace.iter().map(|d| (d * 10.0).round() / 10.0).collect(), climbs, segments: segment_bests }
     } else {
         PersonalBest { climbs, segments: segment_bests, ..prev }
@@ -641,6 +668,8 @@ pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_
     let ramp_test = engine.workout.as_ref().is_some_and(|w| w.id == "builtin-ramp-test");
     let workout_done = engine.workout.is_some() && engine.workout_pos().is_none();
     let curve = power_curve(&engine.samples.iter().map(|s| s.power).collect::<Vec<_>>());
+    // Only suggest a new FTP when it is higher than the current one by more than rounding
+    // (2 W, a judgement call), or after a finished ramp test, whose result stands either way.
     let ftp_estimate = estimate_ftp(&curve, ramp_test).filter(|e| e.watts > settings.rider.ftp + 2.0 || (ramp_test && workout_done));
     let hour = {
         use chrono::Timelike;
@@ -661,6 +690,7 @@ pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_
         beat_other_ghost,
         segment_prs: segment_prs.len(),
         group,
+        // For the night-rider badge: starting between 9 pm and 5 am (a judgement call).
         night: !(5..21).contains(&hour),
         week_streak: streaks(&days, today).weeks,
         routes_ridden: routes.len(),
@@ -702,6 +732,8 @@ pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_
     };
     let mut rides = rides;
     rides.insert(0, summary.clone());
+    // The whole history is one store entry, rewritten after every ride. Judgement call: 1000
+    // rides is years of riding while keeping the entry a manageable size. The FIT files are kept.
     rides.truncate(1000);
     store.set("rides", &rides)?;
     Ok(Some(summary))
@@ -727,6 +759,7 @@ fn run(
 ) {
     let mut last = Instant::now();
     let mut emitted = last;
+    // Set in the past so the first trainer command and group update go out on the first tick.
     let mut commanded = last - Duration::from_secs(2);
     // A finished climb's result is shown for a few seconds.
     let mut result_shown: Option<(usize, Instant)> = None;
@@ -755,9 +788,15 @@ fn run(
 
         // Once a second, and straight away (but no more than four times a second) after a shift
         // or while freewheeling starts and ends.
+        // Once a second is a judgement call from the first version. The 4/s cap is from #2:
+        // shifts are sent at once, rate-limited so a burst of presses doesn't flood the trainer.
+        // #140 uses the same rate while resistance comes back after freewheeling.
         if now - commanded >= Duration::from_secs(1) || ((engine.gear_shifted || easing) && now - commanded >= Duration::from_millis(250)) {
             commanded = now;
             engine.gear_shifted = false;
+            // A workout holds its targets in ERG only if the rider chose that; otherwise it is ridden
+            // on the road, as a guide. Paused, the trainer isn't held at a target.
+            // During a workout the plain ERG setting doesn't apply: the workout decides.
             let workout_target = engine.workout_target().filter(|_| trainer.workout_erg && !engine.user_paused);
             let cmd = match (workout_target, trainer.mode) {
                 (Some(w), _) => TrainerCommand::TargetPower(w),
@@ -820,6 +859,8 @@ fn run(
             }
         }
         if let Some(g) = &group {
+            // Twice a second, a judgement call: often enough to see the others move, little
+            // enough to keep the relay's traffic small. Their positions aren't moved between updates.
             if now - shared >= Duration::from_millis(500) {
                 shared = now;
                 g.send(engine.distance, engine.speed, tel.power);
@@ -839,6 +880,8 @@ fn run(
                     result_shown = Some((r.index, now));
                 }
             }
+            // How long the result banners stay up: judgement calls, long enough to read at effort
+            // (9 s for a climb or segment, 6 s for a lap, #133).
             let show_result = result_shown.is_some_and(|(_, at)| now - at < Duration::from_secs(9));
             if let Some(r) = &engine.last_segment_result {
                 if segment_shown.as_ref().is_none_or(|(id, _)| id != &r.id) {
@@ -917,6 +960,8 @@ fn run(
         crate::diag::event("ride", format!("end distance_m={:.0} elapsed_s={:.0}", e.ridden, e.elapsed));
     }
     // Leave the trainer on a flat road rather than stuck on the last gradient.
+    // 0.004 and 0.2 are the default rolling resistance and roughly the default CdA's wind
+    // coefficient at sea level, so the trainer feels like an ordinary flat road.
     devices.command_trainer(TrainerCommand::Simulation { grade: 0.0, crr: 0.004, cw: 0.2 });
     if let Some(smart) = smart {
         smart.stop();
