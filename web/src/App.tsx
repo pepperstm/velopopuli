@@ -1,3 +1,8 @@
+// The app's frame: the tabs, which screen is showing (home, a ride, its summary…), the settings
+// and profile every screen shares, the prompt for a ride cut short, and the smoke harness's
+// entry point (`runSmoke`), which opens a screen, waits, and reports a frame and the visible
+// text back to Rust. Screens get their data from Rust through `state.ts`/`bridge.ts`.
+
 import { useEffect, useMemo, useState } from 'react'
 import { levelFor } from './core/fmt'
 import { api, applyTheme, mergeSettings, refreshDevices, SettingsContext, smokeHooks, useDevices } from './state'

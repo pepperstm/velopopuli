@@ -1,3 +1,6 @@
+// The street-level photo shown during a ride, from Mapillary when the rider has added a token.
+// Photos are fetched and picked in Rust (`src-tauri/src/photos.rs`); this shows the nearest.
+
 import { useEffect, useRef, useState } from 'react'
 import { errorText } from '../bridge'
 import { api } from '../state'

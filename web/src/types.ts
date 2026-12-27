@@ -78,6 +78,7 @@ export interface GearPreview {
 export type TimeOfDay = 'dawn' | 'day' | 'evening' | 'dusk' | 'night' | 'clock'
 export type Weather = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'live'
 
+/** Mirrors `Settings::default()` in `crates/core/src/types.rs`: keep the two the same. */
 export const DEFAULT_SETTINGS: Settings = {
   rider: { name: 'Rider', weightKg: 75, bikeKg: 9, ftp: 200, maxHr: 185 },
   physics: { cda: 0.32, crr: 0.004, maxSpeedKph: 80, roadSurfaces: true },

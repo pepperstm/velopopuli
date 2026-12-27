@@ -1,3 +1,6 @@
+// Setting a ride up before it starts: workout, ghosts and segments to race, laps on a loop, and
+// which way round. Produces the `RideRequest` that `ride_start` in Rust is given.
+
 import { useEffect, useState } from 'react'
 import { errorText } from '../bridge'
 import { fmtDist, fmtTime } from '../core/fmt'

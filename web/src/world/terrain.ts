@@ -10,6 +10,7 @@ import { SPRITES_FROM, spriteMaterial, treeMaterial, type TreeKit } from './tree
 
 const MAX_IN_FLIGHT = 6
 /** Numbers per tree in a chunk: x, y, z, yaw, width scale, height scale, kind, shade. */
+/** Must match `TREE_FLOATS` in `crates/core/src/world/trees.rs`. */
 const TREE_FLOATS = 8
 /** A chunk's 3D trees are kept in the scene while any of it is within this of the rider, and its
  * sprites while any of it is beyond this: the switching distance, its spread, and room for the
