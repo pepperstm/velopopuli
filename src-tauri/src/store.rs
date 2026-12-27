@@ -10,6 +10,8 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// Keys come from the page and become file names, so only plain characters are allowed: a key
+/// can never reach outside the data folder.
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
