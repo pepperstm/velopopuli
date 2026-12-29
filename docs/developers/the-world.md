@@ -19,6 +19,7 @@ Map data is cached per route in the store (see [Data and diagnostics](data-and-d
 
 - `buildings-<route id>`: footprints, refreshed after 180 days. If only outlines came back (no Overpass detail), they're refreshed after 14 days.
 - `scenery-<route id>`: everything else, refreshed after 180 days.
+- `extras-<route id>`: real lamps, power lines, cycle lanes, median barriers and water towers (see [Real things from the map](#real-things-from-the-map)), refreshed after 180 days. Its two sources have their own dates, so each is fetched again on its own, and a failed one is tried at most once a day. `EXTRAS_FORMAT` (now 1) in `extras.rs`.
 
 Each cache carries a format number: `FORMAT` (buildings, now 2) and `SCENERY_FORMAT` (now 5) in `mapdata.rs`. **Bump the number whenever the parsed shape or its meaning changes**, and old caches are fetched again. One exception: a scenery cache from `SCENERY_READABLE_FROM` (now 4) up still stands in when the tiles can't be fetched, and its road tags are kept when they can. It is never saved back as current, so the next ride tries the tiles again. When a bump changes what existing fields mean, not only adds to them, raise `SCENERY_READABLE_FROM` to the new format. The route's own road tags have their own number, `WAY_TAGS` (now 4, in `world/surface.rs`). When it's out of date, only those tags are fetched again, at most once a day, without throwing away the rest.
 
@@ -150,6 +151,17 @@ Nothing grows on the grounds, and no fields are made up there.
 - If the new thing comes from map data, bump `SCENERY_FORMAT` (or `FORMAT`, or `WAY_TAGS`) so saved routes fetch it.
 - Anything per route sample (like `widths`, `surfaces`, `banks`) lives on `Scene`, and goes to the page in `ride_route_data`. If you add one, add it there and read it in `web/src/world/scene.ts`.
 - Check it with the smoke harness on a route that has it (see [Good test routes](building-and-testing.md#good-test-routes)).
+
+## Real things from the map
+
+[`opendata.rs`](../../crates/core/src/world/opendata.rs) (core) and [`extras.rs`](../../src-tauri/src/extras.rs) (fetching), part 2 of #98. On any route except a velodrome, with **Scenery** on:
+
+- **What:** power lines on their towers or poles, with sagging wires; street lamps; cycle lanes and tracks along the route; concrete median barriers (`barrier=jersey_barrier`); water towers. Each kind is asked for within the distance it's drawn at (lamps 30 m from the route, supports 300 m, median barriers 60 m, water towers 2 km).
+- **From where:** a second Overpass request (`extras_query`), kept apart from the road tags in `mapdata.rs` so a timeout can't lose those. With **Street photos** on and a token, also the street lamps and utility poles Mapillary has detected in its photos (its `map_features` search), added only where the map has none within a few metres.
+- **Drawn:** lamps, supports, poles, barrier sections and water towers go through the barrier instancing as more looks (`TOWER`, `POLE`, `WATER_TOWER`; lamps use `LAMP_SINGLE`, barriers `JERSEY`), by `roadside::real_props`. Wires are tubes in the chunk's buildings mesh. Cycle lanes are green road strips (`RoadKind::Cycle`) just beyond the road's edge, on the side the map has them, and a road ride's pavement starts beyond them. Anything placed in the road itself (a mapping or GPS error) is left out, or for a power line's support, moved to the side.
+- **With the tropical roadside:** the made-up lamps leave half a spacing either side of a real one, a made-up median barrier gives way to a mapped one, and median palms keep clear of real lamps, towers and poles.
+
+vacagrande wrote the drawing side for #96, reading the same things from a pack made by a Python script; the app now fetches them itself.
 
 ## Closed race or road ride
 

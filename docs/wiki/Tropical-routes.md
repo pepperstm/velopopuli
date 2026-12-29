@@ -11,6 +11,8 @@ In the lowland tropics (within about 23.5° of the equator and below about 1,200
 - **Housing estates:** a cream wall runs along the edge of an estate that faces the road.
 - **Road paint in the Americas:** a yellow line down the middle of two-way roads (a double one on country roads), and along the left edge of a divided road's carriageway. This is on every route in the Americas, in the tropics or not.
 
+Real street lamps, power lines, cycle lanes and median barriers from the map are drawn on every route, in the tropics or not. Where the map has them, the made-up lamps and median barriers above give way to the real ones.
+
 What kind of road each stretch is comes from the map: whether the route runs on one side of a divided road, and whether buildings or housing are nearby.
 
 ## Road ride

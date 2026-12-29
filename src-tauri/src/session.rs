@@ -265,7 +265,11 @@ impl Session {
             let _ = app.emit("ride:loading", "Downloading terrain and map data for this area…");
         }
         // Terrain tiles and map data come from different servers; fetch them side by side.
-        let (dem, map) = tokio::join!(
+        // The map's extras (lamps, power lines, cycle lanes…) come with the scenery, but not on a
+        // velodrome's track, which has its own grounds. Mapillary's only with street photos on.
+        let want_extras = want_scenery && velopopuli_core::velodrome::track_for(route_id).is_none();
+        let mapillary = settings.look.photos.then_some(settings.look.mapillary_token.as_str());
+        let (dem, map, extras) = tokio::join!(
             async {
                 if want_dem {
                     terrain::load_dem(http, &route).await
@@ -273,7 +277,14 @@ impl Session {
                     None
                 }
             },
-            mapdata::load(http, store, route_id, &route, want_buildings, want_scenery)
+            mapdata::load(http, store, route_id, &route, want_buildings, want_scenery),
+            async {
+                if want_extras {
+                    crate::extras::load(http, store, route_id, &route, mapillary).await
+                } else {
+                    Default::default()
+                }
+            }
         );
         // A route with no elevation of its own takes it from the terrain — except on bridges and in tunnels.
         let structures = map.scenery.as_ref().map(|s| route_structures(&route, s)).unwrap_or_default();
@@ -303,7 +314,7 @@ impl Session {
                     .collect();
                 world.with_buildings(&footprints)
             }
-            None => World::with_map(route.clone(), dem, dem_offset, map.scenery.as_ref(), &map.footprints).with_roadside(req.course),
+            None => World::with_map(route.clone(), dem, dem_offset, map.scenery.as_ref(), &map.footprints).with_open_data(&extras).with_roadside(req.course),
         };
         // Automated check only: VP_SMOKE_SURFACE=<0–4> lays the whole route in one surface.
         // Everything below gated on VP_SMOKE is for the smoke harness (docs/developers/building-and-testing.md)

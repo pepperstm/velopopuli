@@ -291,6 +291,55 @@ fn sample(route: &Route, d: f64) -> usize {
     ((d / route.step).round() as usize).min(route.n - 1)
 }
 
+/// Where a made-up median barrier gives way to a mapped one: any mapped section this close.
+/// Judgement call (vacagrande, #96): about a barrier section's length.
+const MAPPED_JERSEY_CLEAR_M: f64 = 5.0;
+
+/// The real things from the map (`opendata.rs`) standing along the route, laid out like
+/// `World::barriers()`: street lamps (their arm over the road), power line towers and poles,
+/// poles seen by Mapillary, mapped median barriers and water towers. On every route; each is left
+/// out where it would stand in the road (a position error) or on a bridge, in a tunnel or by a trail.
+pub(super) fn real_props(world: &super::World) -> Vec<[f32; 7]> {
+    use super::barriers::{JERSEY, LAMP_SINGLE, POLE, TOWER, WATER_TOWER};
+    use super::OPEN;
+    let Some(o) = world.open() else { return Vec::new() };
+    let route = &*world.route;
+    let kinds = world.field.kinds();
+    let open = |i: usize| kinds.get(i).is_none_or(|&k| k == OPEN) && world.scene.trails.get(i).is_none_or(Option::is_none);
+    let mut out = Vec::new();
+    let mut stand = |(x, z): (f64, f64), i: usize, yaw: f64, look: usize| {
+        out.push([x as f32, world.field.surface(x, z).0 as f32, z as f32, yaw as f32, (i as f64 * route.step) as f32, look as f32, 0.0]);
+    };
+    for s in &o.lamps {
+        if s.dist < world.half_width(s.sample) + 0.5 || !open(s.sample) {
+            continue;
+        }
+        let (tx, tz) = tangent(route, s.sample);
+        let right = (s.at.0 - route.x[s.sample]) * -tz + (s.at.1 - route.z[s.sample]) * tx;
+        // Models have the road on their −x side: one on the right is turned round (`beside_route`).
+        let heading = tx.atan2(tz);
+        stand(s.at, s.sample, if right > 0.0 { heading + std::f64::consts::PI } else { heading }, LAMP_SINGLE);
+    }
+    for (s, heading) in &o.jersey {
+        if s.dist >= world.half_width(s.sample) + 0.3 {
+            stand(s.at, s.sample, *heading, JERSEY);
+        }
+    }
+    for s in &o.water_towers {
+        stand(s.at, s.sample, 0.0, WATER_TOWER);
+    }
+    for s in o.supports.iter().filter(|s| s.near) {
+        stand(s.at, s.sample, s.heading, if s.tower { TOWER } else { POLE });
+    }
+    for s in &o.poles {
+        if s.dist >= world.half_width(s.sample) + 1.0 && open(s.sample) {
+            let (tx, tz) = tangent(route, s.sample);
+            stand(s.at, s.sample, tx.atan2(tz), POLE);
+        }
+    }
+    out
+}
+
 /// The tropical roadside props along the route, laid out like `World::barriers()`
 /// (`[x, y, z, yaw, distance along, look, pitch]`): double lamps down an avenue's median,
 /// single lamps along a town street, concrete barriers down an open divided road.
@@ -302,6 +351,11 @@ pub(super) fn props(world: &super::World, plan: &RoadsidePlan) -> Vec<[f32; 7]> 
     // Open ground, and a road rather than a trail.
     let open = |i: usize| kinds.get(i).is_none_or(|&k| k == OPEN) && world.scene.trails.get(i).is_none_or(Option::is_none);
     let mut out = Vec::new();
+    // Real lamps and median barriers (`real_props`) stand where they are mapped; the made-up
+    // ones only fill the gaps between them.
+    let real_lamps: Vec<f64> = world.open().map_or_else(Vec::new, |o| o.lamps.iter().map(|s| s.sample as f64 * route.step).collect());
+    let near_real_lamp = |d: f64| real_lamps.iter().any(|&r| (r - d).abs() < LAMP_SPACING_M / 2.0);
+    let mapped_jersey: Vec<(f64, f64)> = world.open().map_or_else(Vec::new, |o| o.jersey.iter().map(|(s, _)| s.at).collect());
     let mut put = |d: f64, side: f64, offset: f64, look: usize, pitch: f64| {
         let ((x, z), yaw) = beside_route(route, d, side, offset);
         if !clear_of_side_roads(world, sample(route, d), (x, z)) {
@@ -312,7 +366,7 @@ pub(super) fn props(world: &super::World, plan: &RoadsidePlan) -> Vec<[f32; 7]> 
     };
     for d in every(route, LAMP_START_M, LAMP_SPACING_M) {
         let i = sample(route, d);
-        if !open(i) {
+        if !open(i) || near_real_lamp(d) {
             continue;
         }
         match plan.stretch[i] {
@@ -339,6 +393,10 @@ pub(super) fn props(world: &super::World, plan: &RoadsidePlan) -> Vec<[f32; 7]> 
         };
         let climb = (route.sample_at(d + SECTION_M / 2.0).ele - route.sample_at(d - SECTION_M / 2.0).ele).atan2(SECTION_M);
         let side = plan.median_side[i];
+        let (spot, _) = beside_route(route, d, side, offset);
+        if mapped_jersey.iter().any(|m| (m.0 - spot.0).hypot(m.1 - spot.1) < MAPPED_JERSEY_CLEAR_M) {
+            continue;
+        }
         put(d, side, offset, JERSEY, if side > 0.0 { climb } else { -climb });
     }
     out
@@ -367,6 +425,9 @@ pub(super) fn median_plants(world: &super::World, plan: &RoadsidePlan, cx: i32, 
         let tall = width * (0.92 + r(4) * 0.2);
         out.push((kind, [x as f32, y as f32, z as f32, (r(7) * std::f64::consts::TAU) as f32, width as f32, tall as f32, kind as f32, (0.85 + r(5) * 0.3) as f32]));
     };
+    // No plant grows through a real lamp, tower or pole.
+    let real: Vec<(f64, f64)> = world.open().map_or_else(Vec::new, |o| o.standing().collect());
+    let clear_of_real = |p: (f64, f64)| real.iter().all(|r| (r.0 - p.0).hypot(r.1 - p.1) >= LAMP_CLEAR_M);
     let palm_or_bush = |i: usize| if tropical_weight(route.lat0.abs(), route.ele[i] as f64) > 0.5 { PALM } else { BUSH };
     for d in every(route, PALM_START_M, PALM_SPACING_M / 2.0) {
         let i = sample(route, d);
@@ -381,7 +442,7 @@ pub(super) fn median_plants(world: &super::World, plan: &RoadsidePlan, cx: i32, 
             continue;
         }
         let (p, _) = beside_route(route, d, plan.median_side[i], world.half_width(i) + m / 2.0);
-        if in_chunk(p) && clear_of_side_roads(world, i, p) {
+        if in_chunk(p) && clear_of_side_roads(world, i, p) && clear_of_real(p) {
             grow(p, kind, d);
         }
     }
@@ -395,7 +456,7 @@ pub(super) fn median_plants(world: &super::World, plan: &RoadsidePlan, cx: i32, 
             continue;
         }
         let clear = !world.buildings.near(p.0, p.1, 2.0) && world.scene.roads_in(cx, cz).all(|s| super::scenery::to_segment(p, s.a, s.b) > s.half + 1.6);
-        if clear {
+        if clear && clear_of_real(p) {
             grow(p, palm_or_bush(i), d);
         }
     }

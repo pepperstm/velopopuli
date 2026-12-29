@@ -6,8 +6,8 @@ use std::sync::Arc;
 use velopopuli_core::gpx::{build_route, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::types::Course;
 use velopopuli_core::world::{
-    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Footprint, GridMesh, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE, BARRIER_JERSEY,
-    BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
+    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
+    BARRIER_JERSEY, BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
 };
 
 const SAMBORONDON: (f64, f64) = (-2.07, -79.87);
@@ -615,5 +615,72 @@ mod diagonal_walls {
             })
         });
         assert!(wall, "a wall along the slanting edge");
+    }
+}
+
+/// The made-up props give way to real ones from the map (`world/opendata.rs`). vacagrande's
+/// tests from #96.
+mod real_ones_first {
+    use super::*;
+
+    fn corridor_with(extras: impl Fn(&Route) -> OpenData, course: Course) -> (Arc<Route>, World) {
+        let route = straight_at(SAMBORONDON.0, SAMBORONDON.1, 3000.0);
+        let (scenery, houses) = corridor_map(&route);
+        let data = extras(&route);
+        let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &houses).with_open_data(&data).with_roadside(course);
+        (route, world)
+    }
+
+    #[test]
+    fn made_up_lamps_leave_room_for_real_ones() {
+        let (_, world) = corridor_with(|r| OpenData { lamps: geo(r, &[(-12.0, 200.0), (-12.0, 260.0), (-12.0, 320.0)]), ..Default::default() }, Course::Race);
+        assert!(world.barriers().iter().all(|e| !(e[5] as usize == BARRIER_LAMP_DOUBLE && (241.0..279.0).contains(&(e[4] as f64)))));
+    }
+
+    #[test]
+    fn a_mapped_median_barrier_replaces_the_made_up_one() {
+        let (route, world) = corridor_with(|r| OpenData { jersey: vec![geo(r, &[(9.0, 1200.0), (9.0, 1300.0)])], ..Default::default() }, Course::Race);
+        let x = route.sample_at(1250.0).x + 9.0;
+        let sections: Vec<[f32; 7]> = world.barriers().into_iter().filter(|e| e[5] as usize == BARRIER_JERSEY && (1205.0..1295.0).contains(&(e[4] as f64))).collect();
+        assert!(sections.len() >= 33 && sections.len() <= 40, "{} sections: the mapped ones, not doubled by the rule", sections.len());
+        assert!(sections.iter().all(|s| ((s[0] as f64) - x).abs() < 0.6), "all on the mapped line");
+    }
+
+    #[test]
+    fn no_palm_grows_through_a_real_lamp() {
+        // A real lamp in the avenue's median, right where a palm or bush would go.
+        let (route0, plain) = corridor(SAMBORONDON.0, SAMBORONDON.1, Course::Race);
+        let i = at(&route0, 498.0);
+        let off = plain.half_width(i) + plain.roadside().unwrap().median[i].unwrap() / 2.0;
+        let cx = ((route0.x[i] + off) / CHUNK).floor() as i32;
+        let palm = plain
+            .chunk(cx, chunk_of(&route0, 498.0))
+            .trees
+            .chunks(TREE_FLOATS)
+            .map(|t| (t[0] as f64, t[2] as f64))
+            .find(|&(x, _)| (x - (route0.x[i] + off)).abs() < 0.6)
+            .expect("a median palm or bush to stand a lamp on");
+        let (lat, lon) = route0.to_lat_lon(palm.0, palm.1);
+        let (route, world) = corridor_with(move |_| OpenData { lamps: vec![[lat, lon]], ..Default::default() }, Course::Race);
+        let grown = world.chunk(cx, chunk_of(&route, 498.0)).trees.chunks(TREE_FLOATS).any(|t| ((t[0] as f64) - palm.0).hypot((t[2] as f64) - palm.1) < 3.0);
+        assert!(!grown, "the median plant gives way to the lamp");
+    }
+
+    #[test]
+    fn the_pavement_moves_out_past_a_cycle_lane() {
+        // A cycle track along the avenue's outer (west) side, on a road ride.
+        let (route, world) = corridor_with(|r| OpenData { cycleways: vec![Cycleway { line: geo(r, &[(-6.0, 100.0), (-6.0, 900.0)]), on_road: None }], ..Default::default() }, Course::Road);
+        let i = at(&route, 500.0);
+        let (x, z, half) = (route.x[i], route.z[i], world.half_width(i));
+        let cx = (x / CHUNK).floor() as i32;
+        let pavement_beyond = (cx - 1..=cx + 1).any(|c| {
+            let m = world.chunk(c, chunk_of(&route, 500.0)).roads;
+            m.positions.chunks(3).zip(m.colors.chunks(3)).any(|(p, col)| {
+                let out = (x - p[0] as f64) - half;
+                let green = col[1] > 0.15 && col[1] > 2.0 * col[0] && col[1] > 2.0 * col[2];
+                ((p[2] as f64) - z).abs() < 15.0 && !green && out > 3.2 && out < 4.7
+            })
+        });
+        assert!(pavement_beyond, "the pavement beyond the lane");
     }
 }

@@ -24,6 +24,7 @@ mod commands;
 mod connectors;
 mod devices;
 mod diag;
+mod extras;
 mod geo;
 mod group;
 mod issues;

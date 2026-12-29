@@ -26,7 +26,7 @@ A full debug build plus a universal release build need about 10 GB in `target/`.
 
 ## Tests
 
-There are 219 tests: 182 for the core, 1 for the relay and 36 for the app. `cargo test --workspace` runs all but four, which need the network and run only when asked for (`cargo test -p velopopuli -- --ignored`).
+There are 238 tests: 198 for the core, 1 for the relay and 39 for the app. `cargo test --workspace` runs all but five, which need the network and run only when asked for (`cargo test -p velopopuli -- --ignored`).
 
 | Where | What it covers |
 |---|---|

@@ -9,9 +9,9 @@ Everything the app talks to over the network besides map data (which is in [The 
 | Intervals.icu | Uploads, planned workouts | `connectors/intervals.rs` |
 | A group-ride relay (self-hosted) | Riding together | `group.rs`, `crates/relay` |
 | BRouter, Nominatim | Planning routes, finding places | `geo.rs` |
-| Overpass | Waymarked routes (and map detail) | `geo.rs`, `mapdata.rs` |
+| Overpass | Waymarked routes (and map detail, and lamps, power lines and cycle lanes) | `geo.rs`, `mapdata.rs`, `extras.rs` |
 | Open-Meteo | Live weather | `weather_now` in `commands.rs` |
-| Mapillary | Street photos | `photos.rs` |
+| Mapillary | Street photos, and the lamps and poles seen in them | `photos.rs`, `extras.rs` |
 | Home Assistant, Shelly, Tasmota, a webhook | Fan and lights | `smart.rs` |
 | GitHub | Filing a problem report | `issues.rs` |
 
@@ -111,6 +111,7 @@ The page shows the map with [Leaflet](https://leafletjs.com) and OpenStreetMap's
 - Images are asked for in boxes along the route. `pick_photos` keeps those taken on the route and facing along it in the riding direction, at most one every 25 m, the newest winning.
 - The picks are cached for 30 days as `photos-<route id>`.
 - The image itself is fetched by Rust (`photo_image`), and only from Mapillary's own hosts over https.
+- While photos are on, the street lamps and utility poles Mapillary has detected are fetched too, and drawn where the map has none ([The world](the-world.md#real-things-from-the-map)).
 
 ## Fan and lights
 

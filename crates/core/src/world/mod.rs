@@ -24,6 +24,7 @@ mod height;
 mod landmarks;
 mod mesh;
 mod mvt;
+mod opendata;
 mod roads;
 mod roadside;
 mod scenery;
@@ -35,7 +36,7 @@ mod venue;
 
 pub use barriers::{
     barrier_model, BANNER_COLOURS, FENCE as BARRIER_FENCE, JERSEY as BARRIER_JERSEY, LAMP_DOUBLE as BARRIER_LAMP_DOUBLE, LAMP_SINGLE as BARRIER_LAMP_SINGLE, LOOKS as BARRIER_LOOKS,
-    SECTION_M as BARRIER_SECTION_M,
+    POLE as BARRIER_POLE, SECTION_M as BARRIER_SECTION_M, TOWER as BARRIER_TOWER, WATER_TOWER as BARRIER_WATER_TOWER,
 };
 pub use buildings::{overpass_query, parse_overpass, BuildingMesh, Buildings, Footprint};
 pub use dem::{align_dem, align_dem_with, Dem, TILE};
@@ -45,6 +46,7 @@ pub use height::{HeightField, Probe, BRIDGE, OPEN, TUNNEL};
 pub use landmarks::{landmarks, Landmark};
 pub use mesh::TriMesh;
 pub use mvt::{corridor_tiles, parse_building_tile, parse_tile, route_corridor, Label, MapTile, MAP_ZOOM};
+pub use opendata::{extras_query, parse_extras, parse_map_features, Cycleway, OpenData, OpenScene, PowerLine, Seen, SEEN_LAMP, SEEN_POLE};
 pub use roadside::{RoadsidePlan, Stretch};
 pub use scenery::{route_structures, Area, AreaKind, Crossing, Deck, Overbridge, Road, RoadKind, Scene, Scenery, SceneryCounts, Waterway, WaterwayKind};
 pub use structures::Structures;
@@ -152,6 +154,8 @@ pub struct World {
     pub venue: Option<Venue>,
     /// The tropical roadside rules' plan of the route, once asked for (`with_roadside`).
     roadside: Option<RoadsidePlan>,
+    /// The map's extras along the route in local metres, once given (`with_open_data`).
+    open: Option<OpenScene>,
 }
 
 /// Made-up field boundaries are drawn in chunks whose middle is this close to the route.
@@ -204,7 +208,7 @@ impl World {
         // Rough alpine tree line, falling with latitude.
         let tree_line = (3600.0 - route.lat0.abs() * 38.0).max(600.0);
         let field = HeightField::new(route.clone(), dem, dem_offset);
-        Self { route, field, buildings: Buildings::default(), scene: Scene::default(), tree_line, venue: None, roadside: None }
+        Self { route, field, buildings: Buildings::default(), scene: Scene::default(), tree_line, venue: None, roadside: None, open: None }
     }
 
     /// A world with OpenStreetMap scenery (forests, water, bridges, tunnels) and buildings.
@@ -214,7 +218,7 @@ impl World {
         let scene = Scene::new(&route, scenery);
         let tree_line = (3600.0 - route.lat0.abs() * 38.0).max(600.0);
         let field = HeightField::with_kinds(route.clone(), dem, dem_offset, scene.kinds.clone());
-        Self { route, field, buildings: Buildings::default(), scene, tree_line, venue: None, roadside: None }.with_buildings(footprints)
+        Self { route, field, buildings: Buildings::default(), scene, tree_line, venue: None, roadside: None, open: None }.with_buildings(footprints)
     }
 
     /// Makes the route a velodrome's track: banked, painted and as wide as the track, with its
@@ -238,6 +242,27 @@ impl World {
         self.venue.as_ref().is_some_and(|v| v.grounds.outside(x, z) < 2.0)
     }
 
+    /// Takes in the map's extras along the route (`opendata.rs`): real lamps, power lines,
+    /// cycle lanes, median barriers and water towers, drawn on any route. Before `with_roadside`,
+    /// whose made-up props give way to them and whose pavements go beyond the cycle lanes.
+    pub fn with_open_data(mut self, data: &OpenData) -> Self {
+        if data.is_empty() {
+            return self;
+        }
+        let widths = self.scene.widths.clone();
+        let half = |i: usize| widths.get(i).copied().unwrap_or(ROAD_WIDTH) / 2.0;
+        let open = OpenScene::new(&self.route, data, half);
+        let route = self.route.clone();
+        self.scene.add_cycle_lanes(&route, &open.cycle_sides, half);
+        self.open = Some(open);
+        self
+    }
+
+    /// The map's extras in local metres, if any were taken in.
+    pub fn open(&self) -> Option<&OpenScene> {
+        self.open.as_ref()
+    }
+
     /// Works out the roadside (stretch kinds, medians) for the kind of ride chosen and for the
     /// tropical roadside rules: a road ride has pavements where it is built up, and no crowd
     /// barriers. After the buildings, which say where the route is built up.
@@ -247,7 +272,10 @@ impl World {
             let widths = self.scene.widths.clone();
             let half = |i: usize| widths.get(i).copied().unwrap_or(ROAD_WIDTH) / 2.0;
             let route = self.route.clone();
-            self.scene.add_pavements(&route, &plan, half);
+            let cycle_sides = self.open.as_ref().map(|o| o.cycle_sides.clone()).unwrap_or_default();
+            // On a side with a cycle lane, the pavement starts beyond it.
+            let past_cycle_lane = |i: usize, side: f64| if cycle_sides.get(i).is_some_and(|s| s[usize::from(side < 0.0)]) { scenery::CYCLE_LANE_M + 0.1 } else { 0.0 };
+            self.scene.add_pavements(&route, &plan, half, past_cycle_lane);
         }
         self.roadside = Some(plan);
         self
@@ -557,6 +585,10 @@ impl World {
                 let ys: Vec<f64> = points.iter().map(ground_at).collect();
                 fields::draw(&mut mesh.buildings, run.kind, &points, &ys, cx.wrapping_mul(7919) ^ cz.wrapping_mul(104_729) ^ n as i32, fields::Stone::of(countryside.warm()));
             }
+        }
+        // Power lines from the map: the wires between their towers and poles.
+        if let Some(open) = &self.open {
+            open.wires(cx, cz, |x, z| self.field.surface(x, z).0, &mut mesh.buildings);
         }
         // The tropical roadside: cream walls along housing estates that face the road.
         if let Some(plan) = self.roadside.as_ref().filter(|p| p.tropical) {
