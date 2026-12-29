@@ -43,7 +43,7 @@ Build requirements, the tests and the automated smoke harness are described in [
 **Style**
 
 - Formatting is automatic: `npm run format` (rustfmt and Prettier with the repository's settings). CI rejects unformatted code.
-- Match the code around you: naming, comment density, idioms. Comments explain *why* and anything non-obvious; they don't narrate the code.
+- Match the code around you: naming, comment density, idioms. Comments explain *why* and anything non-obvious; they don't narrate the code. Say whether a reason comes from a spec, from something observed on real hardware (link the issue), or is a judgement call that's safe to tune: see [Comments in the code](docs/developers/comments.md).
 - Names in user-facing text are plain English for riders, not developers: "Your trainer dropped out", not "BLE notification stream ended". British spelling.
 - No new dependency without a reason given in the PR. Low overhead is a core goal: prefer the simple, cheap solution, and don't add work to the per-frame or 50 Hz paths without measuring it.
 - Never commit secrets, API keys or personal data. Test data must be made up or openly licensed.

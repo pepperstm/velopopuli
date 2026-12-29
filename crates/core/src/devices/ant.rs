@@ -1,6 +1,14 @@
-//! ANT serial message framing: SYNC, LENGTH, ID, PAYLOAD[LENGTH], XOR-CHECKSUM.
+//! ANT serial message framing: `SYNC, LENGTH, ID, PAYLOAD[LENGTH], XOR-CHECKSUM`.
+//!
+//! This is the serial protocol a USB ANT+ stick speaks (Dynastream's "ANT Message Protocol and
+//! Usage" document). The app crate (`src-tauri/src/devices/ant.rs`) owns the USB transfers and the
+//! channel set-up; this file only frames and unframes. The same framing is also how Tacx's FE-C
+//! over Bluetooth wraps its pages (see `ble::SVC_TACX_FEC`).
 
 pub const SYNC: u8 = 0xa4;
+/// Larger than any message the app sends or receives (the longest, a broadcast with the sender's
+/// channel ID appended, carries 14 bytes), so a "length" above it can only be noise.
+/// Judgement call: generous, the exact value isn't critical.
 const MAX_PAYLOAD: u8 = 64;
 
 pub mod msg {
@@ -50,6 +58,8 @@ pub struct AntParser {
 }
 
 impl AntParser {
+    /// USB reads can split a message across chunks or join several in one, so bytes are buffered
+    /// until a whole frame is there; whatever is left waits for the next chunk.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<AntMessage> {
         self.buf.extend_from_slice(chunk);
         let buf = &self.buf;

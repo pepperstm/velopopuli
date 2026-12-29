@@ -1,3 +1,6 @@
+// The elevation profile drawn under the ride and on route previews, with optional markers
+// (the ride screen marks where the other riders are).
+
 import { useEffect, useRef } from 'react'
 import { gradeColor } from '../core/fmt'
 import { wrapDist, type Route } from '../core/gpx'

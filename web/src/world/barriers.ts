@@ -5,7 +5,8 @@ const BEHIND_M = 150
 const AHEAD_M = 900
 /** The drawn stretch is moved on once the rider has gone this far. */
 const STEP_M = 40
-/** Numbers per section: x, y, z, yaw, distance along the route, look, pitch. */
+/** Numbers per section: x, y, z, yaw, distance along the route, look, pitch. Must match
+ * `World::barriers` in `crates/core/src/world/barriers.rs`. */
 const SECTION = 7
 
 let banner: THREE.CanvasTexture | null = null

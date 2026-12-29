@@ -7,6 +7,8 @@ import * as THREE from 'three'
  * track, its inside at the right). Across: the gravel shoulder on the outer 20/256ths
  * each side (stretched down the embankment), the surface between. Along: 12 m per repeat.
  */
+/** In the order of the road looks Rust sends (`Surface as u8`, then `UNMARKED` and the trail
+ * looks in `crates/core/src/world/surface.rs`): keep the two in step. */
 export const SURFACES = ['asphalt', 'concrete', 'cobbles', 'gravel', 'dirt', 'lane', 'timber', 'singletrack', 'ford', 'track'] as const
 
 /** Deterministic noise, so both renderers get the same picture. */

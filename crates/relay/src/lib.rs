@@ -5,6 +5,12 @@
 //! on every rider's position is passed on to everyone else in the room.
 //! Nothing is stored: a room disappears when its last rider leaves.
 //!
+//! There are no accounts: a room's code is its only key, and messages are passed on as they
+//! come, unchecked. That keeps a self-hosted relay tiny, and it can't hold anything worth taking.
+//! The app's side is `src-tauri/src/group.rs`; the messages (`join`, `peek`, `route`, `pos`, `noroom`,
+//! `welcome`, `left`, `error`) are shared between the two, so change them together.
+//!
+//! Codes are upper-cased, so riders can type them either way.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,6 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Routes are passed around as GPX; this bounds a single message.
 const MAX_MESSAGE: usize = 8 << 20;
+/// Judgement calls that bound a public relay's memory; far above how it is used.
 const MAX_ROOMS: usize = 1000;
 const MAX_RIDERS: usize = 50;
 

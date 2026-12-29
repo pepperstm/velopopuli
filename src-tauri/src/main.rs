@@ -1,6 +1,25 @@
+//! The VeloPopuli app: a Tauri 2 shell around `velopopuli_core`. Rust decides, the page draws:
+//! everything that computes, or talks to hardware or the network, is in this crate or the core,
+//! and the page (`web/`) only shows what it is told and sends back what the rider pressed.
+//!
+//! Where things are: `commands` is every call the page can make, each a thin adapter;
+//! `session` runs a ride; `devices` connects trainers and sensors; `mapdata`, `terrain`, `geo`
+//! and `photos` fetch and cache what the world is built from; `connectors` are the services a
+//! ride is uploaded to; `store` and `secrets` keep data and credentials; `diag` keeps the logs
+//! riders send in reports; `native` is the optional Metal renderer on macOS. The developer pages
+//! (docs/developers) explain each in full.
+
 // No console window alongside the app on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// The version riders see in reports: the release tag CI builds from (0.4.0-rc.1, say), or the
+/// crate version for any other build. Installers can't carry a suffix like -rc.1, so it's kept here.
+pub const VERSION: &str = match option_env!("VP_RELEASE_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+mod checkpoint;
 mod commands;
 mod connectors;
 mod devices;
@@ -12,6 +31,7 @@ mod library;
 mod mapdata;
 mod native;
 mod obn;
+mod overlay;
 mod photos;
 mod secrets;
 mod session;
@@ -19,6 +39,7 @@ mod smart;
 mod snapshot;
 mod store;
 mod terrain;
+mod webgl;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -47,6 +68,8 @@ pub struct AppState {
     pub session: Mutex<Option<Arc<Session>>>,
     /// The native renderer, while a ride uses it.
     pub native: Mutex<Option<native::Native>>,
+    /// The ordinary window, while the ride is shown as a floating overlay.
+    pub overlay: Mutex<Option<overlay::Normal>>,
     pub http: reqwest::Client,
     /// Held while the ride list is read, changed and written back by an upload, so two connectors
     /// finishing at once don't overwrite each other's record.
@@ -86,9 +109,14 @@ fn main() {
                 demo: Arc::new(DemoRider::default()),
                 session: Mutex::new(None),
                 native: Mutex::new(None),
+                overlay: Mutex::new(None),
                 http,
                 rides_lock: Mutex::new(()),
             });
+            // Some older macOS web views keep WebGL 2 switched off (#93); the 3D view needs it.
+            if let Some(window) = app.get_webview_window("main") {
+                webgl::ensure_webgl2(&window);
+            }
             // Reconnect the sensors from last time: the ANT+ stick if it was on, and the
             // Bluetooth sensors connected before, as they wake up.
             let handle = app.handle().clone();
@@ -142,6 +170,12 @@ fn main() {
             commands::ride_update_settings,
             commands::ride_intensity,
             commands::ride_skip_step,
+            commands::ride_lap,
+            commands::connector_planned_workouts,
+            commands::workout_import_connector,
+            commands::ride_checkpoint,
+            commands::ride_checkpoint_save,
+            commands::ride_checkpoint_discard,
             commands::ride_shift,
             commands::gears_preview,
             commands::segments_fetch,
@@ -175,6 +209,8 @@ fn main() {
             commands::native_capture,
             commands::native_saving,
             commands::native_available,
+            commands::native_pause,
+            commands::overlay_set,
             commands::ride_finish,
             commands::ride_abort,
             commands::connectors_list,

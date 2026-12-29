@@ -9,14 +9,22 @@
 //! / r_real`. Trainers in simulation mode work out their force from a gradient, rolling
 //! resistance and wind coefficient at their own speed, so the gradient sent is the one that
 //! makes that force come out right. In the real gear itself nothing changes.
+//!
+//! Added in #2. The default stays "real gears" (the rider shifts the bike), so none of this
+//! runs unless the rider turns virtual gears on. The maths is unit-tested, but it has never
+//! been felt on a real trainer (see HANDOFF.md).
 
 use crate::types::{GearSettings, GearsMode};
 
 const G: f64 = 9.80665;
 /// The steepest gradients sent, whatever the gear: trainers ignore or misbehave beyond these.
+/// Judgement call: no device or report is recorded for the exact values. A hard virtual gear on
+/// a steep climb can ask for far more than any road, so some limit is needed.
 const MIN_GRADE: f64 = -0.25;
 const MAX_GRADE: f64 = 0.40;
 /// Combinations closer together than this (as a ratio) count as one gear.
+/// Judgement call: 2.5 % apart is closer than any two neighbouring cogs on a cassette, so it
+/// only merges the near-identical big-ring/small-ring overlaps.
 const SAME_GEAR: f64 = 1.025;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +45,8 @@ pub struct Preset {
     pub even: Option<(usize, f64, f64)>,
 }
 
+/// Common groupsets of today, so most riders find their bike without typing teeth. The evenly
+/// spaced set runs from easier than any road gear (0.75) to the hardest road gear (53×11 ≈ 4.8).
 pub const PRESETS: [Preset; 6] = [
     Preset { id: "even-24", name: "24 evenly spaced gears", chainrings: &[], cogs: &[], even: Some((24, 0.75, 4.8)) },
     Preset { id: "road-compact-12", name: "Road compact: 50/34 × 11–34 (12-speed)", chainrings: &[50, 34], cogs: &[11, 12, 13, 14, 15, 17, 19, 21, 24, 27, 30, 34], even: None },
@@ -46,6 +56,7 @@ pub const PRESETS: [Preset; 6] = [
     Preset { id: "mtb-1x-12", name: "Mountain bike 1×: 32 × 10–52 (12-speed)", chainrings: &[32], cogs: &[10, 12, 14, 16, 18, 21, 24, 28, 32, 36, 42, 52], even: None },
 ];
 
+/// Teeth counts outside 6 to 90 can only be typing mistakes, and would give absurd ratios.
 fn valid_teeth(t: &[u32]) -> Vec<u32> {
     t.iter().copied().filter(|t| (6..=90).contains(t)).collect()
 }
@@ -121,6 +132,7 @@ pub fn effective_grade(s: &GearSettings, gears: &[Gear], gear: usize, speed: f64
         "steps" => load.grade + s.step * (gear as f64 - start_gear(&GearSettings { start_gear: 0, ..s.clone() }, gears) as f64),
         _ => {
             let k = g.ratio / real_ratio(s);
+            // A floor on the mass, so an unset or nonsense weight can't blow the gradient up.
             let mg = load.mass.max(30.0) * G;
             let v_trainer = speed / k;
             // m·g·(g_eff + crr) + cw·v_t² = k·(m·g·(g + crr) + cw·v²)
@@ -132,6 +144,7 @@ pub fn effective_grade(s: &GearSettings, gears: &[Gear], gear: usize, speed: f64
 
 /// Cadence (rpm) for a road speed (m/s) in a gear, on a wheel of `wheel_mm` circumference.
 pub fn cadence(speed: f64, ratio: f64, wheel_mm: f64) -> f64 {
+    // Real wheels are 1.5 to 2.4 m round; the clamp only stops a mistyped setting.
     let wheel = (wheel_mm / 1000.0).clamp(1.0, 3.0);
     if ratio <= 0.0 {
         0.0

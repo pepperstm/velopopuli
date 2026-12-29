@@ -26,12 +26,15 @@ use wgpu::util::DeviceExt;
 
 use host::HostView;
 
+/// 4× multisampling: every Metal GPU supports it, and it smooths the road and wire edges.
 const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Per-draw uniforms sit at this stride in one buffer.
+/// Per-draw uniforms sit at this stride in one buffer. Spec: 256 bytes is wgpu's default
+/// minimum alignment for uniform buffer offsets.
 const DRAW_STRIDE: u64 = 256;
 const MAX_DRAWS: u64 = 64;
 const MAX_IN_FLIGHT: usize = 6;
+/// About 60 frames a second. Judgement call: smooth on ordinary screens.
 const FRAME: Duration = Duration::from_micros(16_000);
 
 /// Rain and snow fill a box this wide and tall around the camera (as in shader.wgsl).
@@ -207,6 +210,8 @@ struct Control {
     size: (u32, u32),
     /// False while the window can't be seen; drawing pauses.
     hidden: bool,
+    /// Paused on purpose (the window is an overlay): nothing is drawn and the view is hidden.
+    paused: bool,
     error: Option<String>,
 }
 
@@ -277,6 +282,17 @@ impl Native {
 
     pub fn set_camera(&self, i: usize) {
         self.control.lock().unwrap().camera = i % CAMERAS.len();
+    }
+
+    /// Stops drawing and hides the picture, or carries on, while the window is an overlay.
+    pub fn set_paused(&self, paused: bool) {
+        self.control.lock().unwrap().paused = paused;
+        let host = self.host.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some(h) = host.lock().unwrap().as_ref() {
+                h.set_hidden(paused);
+            }
+        });
     }
 
     pub fn set_look(&self, look: Look) {
@@ -489,6 +505,8 @@ struct Chunk {
 }
 
 /// Vertex positions are uploaded relative to this, and redone when the rider gets far from it.
+/// The GPU works in 32-bit floats, which lose precision far from the origin (the world would
+/// shimmer tens of kilometres out); rebasing every 4 km (a judgement call) keeps it well clear.
 const REBASE_M: f64 = 4000.0;
 
 fn grid_indices(cells: usize) -> Vec<u32> {
@@ -845,7 +863,7 @@ impl Renderer {
             let (size, cam_mode, new_look, capture, hidden) = {
                 let mut c = control.lock().unwrap();
                 let capture = c.capture.take();
-                let hidden = c.hidden && capture.is_none();
+                let hidden = (c.hidden || c.paused) && capture.is_none();
                 (c.size, c.camera, c.look.take(), capture, hidden)
             };
             // Nobody can see it: don't spend the power (a pending capture still gets its frame).

@@ -77,6 +77,7 @@ impl GroupLink {
 
 async fn run(link: Arc<GroupLink>, url: String, hello: Vec<String>, mut rx: mpsc::UnboundedReceiver<String>) {
     let set = |s: String| *link.status.lock().unwrap() = s;
+    // Judgement call: a relay that hasn't answered in 8 s isn't going to, and the ride shouldn't wait.
     let ws = match tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async(&url)).await {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(e)) => return set(format!("Could not reach the group relay: {e}")),

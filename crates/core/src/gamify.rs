@@ -1,4 +1,8 @@
 //! XP, levels and badges.
+//!
+//! Every number here is a game-design judgement call. Riders' stored profiles keep their total
+//! XP and the badges they have, so changing a badge's rule or the XP per ride only affects rides
+//! from then on; changing `level_for` changes everyone's level at once.
 
 use serde::Serialize;
 
@@ -95,6 +99,8 @@ fn earned(id: &str, r: &RideFacts, p: &Profile) -> bool {
     }
 }
 
+/// 10 XP a kilometre and 1 per 5 m climbed, plus bonuses. Segment bests count for at most ten
+/// in one ride.
 pub fn xp_for_ride(r: &RideFacts) -> u64 {
     let bonus = if r.completed { 50.0 } else { 0.0 }
         + if r.beat_pb { 100.0 } else { 0.0 }
@@ -106,6 +112,8 @@ pub fn xp_for_ride(r: &RideFacts) -> u64 {
 }
 
 /// Returns `(level, xp into this level, xp spanned by this level)`.
+/// Level n starts at 200·(n−1)² XP, so each level takes a little longer than the last.
+/// Mirrored in `web/src/core/fmt.ts`: change both together.
 pub fn level_for(xp: u64) -> (u64, u64, u64) {
     let level = (xp as f64 / 200.0).sqrt().floor() as u64 + 1;
     let floor = 200 * (level - 1).pow(2);
@@ -128,7 +136,7 @@ pub fn apply_ride(profile: &mut Profile, ride: &RideFacts) -> (u64, Vec<String>)
 
 /// Week number (Monday-based) of a day counted from the Unix epoch.
 fn week_of(day: i64) -> i64 {
-    // 1 January 1970 was a Thursday.
+    // 1 January 1970 was a Thursday. Adding 3 makes the week start on Monday (ISO weeks).
     (day + 3).div_euclid(7)
 }
 

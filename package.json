@@ -1,6 +1,6 @@
 {
   "name": "velopopuli",
-  "version": "0.3.10",
+  "version": "0.4.0",
   "description": "Open-source indoor cycling: ride any GPX route on your smart trainer in a 3D virtual world.",
   "license": "GPL-3.0-or-later",
   "author": "VeloPopuli contributors",
@@ -30,7 +30,7 @@
     "react-dom": "^19.3.0",
     "three": "^0.186.1",
     "typescript": "^7.0.2",
-    "vite": "^7.3.7"
+    "vite": "^7.3.8"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.3"

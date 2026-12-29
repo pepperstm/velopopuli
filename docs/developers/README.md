@@ -20,6 +20,7 @@ These pages describe how things work. Two other files cover the project itself:
 9. **[Connectors and other services](connectors-and-services.md)**: Strava and Dreeve, group rides and the relay, fan and lights, street photos, place search and route planning.
 10. **[Data and diagnostics](data-and-diagnostics.md)**: the data folder, store keys, caches and their versions, secrets, logs and reports.
 11. **[Releasing](releasing.md)**: versions, CI, releases, the wiki and the website.
+12. **[Comments in the code](comments.md)**: what gets a comment, how to say where a reason comes from, and how to check a comments-only change.
 
 Adding a service for uploads or ghosts has its own guide: [Adding a connector](../ADDING_A_CONNECTOR.md).
 

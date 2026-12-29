@@ -5,6 +5,7 @@
 /// Where reports go. Forks change this.
 pub const REPO: &str = "pepperstm/velopopuli";
 /// Issue bodies are capped by GitHub at 65,536 characters.
+/// GitHub refuses issue bodies over 65 536 characters; this leaves room for the rest.
 const BODY_LIMIT: usize = 60_000;
 
 /// Issue title from the rider's note (its first line), or a generic one.
@@ -33,7 +34,7 @@ fn body(note: &str, summary: &str) -> String {
     }
     b.push_str(&s);
     b.push_str("\n```\n\n");
-    b.push_str(&format!("_Sent from VeloPopuli {} with the diagnostics reporter._\n", env!("CARGO_PKG_VERSION")));
+    b.push_str(&format!("_Sent from VeloPopuli {} with the diagnostics reporter._\n", crate::VERSION));
     b
 }
 
@@ -43,6 +44,8 @@ pub fn issue_url(note: &str, summary: &str) -> String {
     let mut b = body(note, summary);
     b.push_str("\n**Full report:** _drag the saved diagnostics file here_\n");
     let mut encoded = encode(&b);
+    // The body travels in the new-issue URL, and very long URLs are refused by browsers and
+    // GitHub; 7000 encoded characters is a judgement call that stays well clear.
     while encoded.len() > 7000 && b.len() > 200 {
         b = format!("{}\n…\n\n**Full report:** _drag the saved diagnostics file here_\n", b.chars().take(b.chars().count() * 3 / 4).collect::<String>());
         encoded = encode(&b);

@@ -1,3 +1,6 @@
+// The ride history on the Progress screen: past rides from the `rides` store key, with their
+// files and uploads.
+
 import { fmtDist, fmtEle, fmtTime, levelFor } from '../core/fmt'
 import { api, useBadges, useSettings, useStored } from '../state'
 import type { Profile, RideSummary } from '../types'

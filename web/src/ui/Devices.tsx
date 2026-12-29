@@ -1,3 +1,7 @@
+// The Devices screen: Bluetooth search and connecting, the ANT+ stick, remembered sensors, the
+// demo rider, and each device's live readings. The connecting itself is in
+// `src-tauri/src/devices`; this screen only asks and shows.
+
 import { useEffect, useState } from 'react'
 import { errorText, platform } from '../bridge'
 import { api, refreshDevices, useDevices } from '../state'
@@ -118,6 +122,13 @@ export function Devices(): React.JSX.Element {
               </span>
             ))}
           </div>
+          {lookingFor
+            .filter((k) => k.problem)
+            .map((k) => (
+              <div key={k.id} className="muted small">
+                {k.name || 'Bluetooth sensor'}: {k.problem} It will be tried again.
+              </div>
+            ))}
         </div>
       )}
       {ant.state === 'opening' && <div className="notice">Opening ANT+ stick…</div>}
