@@ -20,9 +20,9 @@ pub mod profiles;
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
     /// Can be told what to do (FTMS, Tacx FE-C over Bluetooth, Wahoo's own control, or ANT+ FE-C). Only one is commanded at a time: see [`Hub::trainer`].
