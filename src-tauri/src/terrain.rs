@@ -40,6 +40,8 @@ pub async fn load_dem(client: &reqwest::Client, route: &Route) -> Option<Dem> {
         let bytes = res.bytes().await.ok()?;
         decode_png(&bytes).map(|(pixels, channels)| ((x, y), pixels, channels))
     };
+    // Judgement calls: 15 s for all the tiles, and at least 60 % of them, or the ride uses made-up
+    // hills instead.
     let fetched = tokio::time::timeout(Duration::from_secs(15), join_all(keys.iter().copied().map(fetch))).await.ok()?;
     let mut dem = Dem::new(zoom);
     for (key, pixels, channels) in fetched.into_iter().flatten() {

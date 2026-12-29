@@ -1,3 +1,6 @@
+// The Routes screen: the route library, importing GPX files and routes shared by a group ride,
+// and the built-in demo loop and velodrome. Picking a route goes on to ride setup.
+
 import { useEffect, useMemo, useState } from 'react'
 import { errorText } from '../bridge'
 import { fmtDist, fmtEle, fmtTime } from '../core/fmt'

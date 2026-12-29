@@ -1,5 +1,15 @@
 //! Bluetooth Low Energy sensors and trainers, using the operating system's
 //! native stack (CoreBluetooth, WinRT, BlueZ) through btleplug.
+//!
+//! A device's life: the rider's search ([`Ble::scan_start`]) or the search for remembered
+//! sensors ([`Ble::look_for_known`]) finds it; [`Radio::connect`] connects it, on Linux with the
+//! scan paused; [`Link::open`] works out what it is from its services, subscribes, and takes
+//! control of a trainer; then [`Link::run`] pumps notifications into the hub and commands out
+//! to the trainer, and reconnects whenever the link drops, until the rider removes the device.
+//!
+//! Most of the time limits and retries here were added after riders' diagnostics logs showed
+//! a device stalling or refusing a step (#70, #138, #142). Each one names its issue. The
+//! intervals without one are judgement calls and safe to tune.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -69,9 +79,47 @@ impl Radio {
     }
 }
 
+/// How many times to connect and look before giving up on a discovery that comes back short.
+const DISCOVERY_TRIES: u32 = 3;
+
+/// Why a discovery looks short of what the device offers, or None when it looks whole.
+/// `services` lists each service with its characteristics. An empty trainer or power service
+/// only counts when nothing else gave the trainer or power it would have.
+fn incomplete(services: &[(Uuid, Vec<Uuid>)], expect: Option<DeviceKind>) -> Option<&'static str> {
+    let has = |svc: Uuid, chr: Uuid| services.iter().any(|(s, c)| *s == svc && c.contains(&chr));
+    let empty = |svc: Uuid| services.iter().any(|(s, c)| *s == svc && c.is_empty());
+    let (ftms, tacx, cp) = (uuid_from_u16(SVC_FTMS), Uuid::from_u128(SVC_TACX_FEC), uuid_from_u16(SVC_CYCLING_POWER));
+    // A trainer on Wahoo's own control (a KICKR SNAP, #146) has its controls in the power service.
+    let trainer = has(ftms, uuid_from_u16(CHR_INDOOR_BIKE_DATA)) || has(tacx, Uuid::from_u128(CHR_TACX_NOTIFY)) || has(cp, Uuid::from_u128(CHR_WAHOO_CONTROL));
+    let power = trainer || has(cp, uuid_from_u16(CHR_CYCLING_POWER));
+    if !trainer && (empty(ftms) || empty(tacx)) {
+        return Some("its trainer controls came back empty");
+    }
+    if !power && empty(cp) {
+        return Some("its power service came back empty");
+    }
+    match expect {
+        Some(DeviceKind::Trainer) if !trainer => Some("it no longer offers the trainer controls it had last time"),
+        Some(DeviceKind::Power) if !power => Some("it no longer sends the power it did last time"),
+        _ => None,
+    }
+}
+
+/// How much a kind of device does, so a remembered kind only ever moves up.
+fn rank(kind: DeviceKind) -> u8 {
+    match kind {
+        DeviceKind::Trainer => 3,
+        DeviceKind::Power => 2,
+        _ => 1,
+    }
+}
+
 /// How long to look for remembered sensors after launch: long enough to wake them.
+/// Judgement call (#79): long enough to switch a trainer on and start pedalling after opening
+/// the app, short enough not to keep the radio scanning for the whole session.
 const LOOK_FOR: Duration = Duration::from_secs(180);
-/// How soon to try a remembered sensor again after a failed attempt.
+/// How soon to try a remembered sensor again after a failed attempt. Judgement call: longer
+/// than one whole connection attempt usually takes, so attempts don't pile up.
 const RETRY_AFTER: Duration = Duration::from_secs(15);
 /// BlueZ often aborts a connection made while the radio is scanning
 /// ("le-connection-abort-by-local", "Service discovery timed out"), so on Linux the scan is
@@ -85,6 +133,54 @@ fn sensor_services() -> [Uuid; 6] {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// How long one connection may take, including a second try when the device stops answering
+/// and looking again when a discovery comes back short.
+/// Was 25 s; raised to 40 s in #139 to leave room for the retry.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(40);
+/// How long finding a device's services may take before the link counts as stuck.
+const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long each step of setting a device up (a subscription, a write) may take before the
+/// link counts as stuck. They take well under a second when the device answers.
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many times to connect to a device that stops answering part-way through.
+/// Observed: in #138 and #142, connecting a second time by hand worked, so one retry is enough.
+const OPEN_TRIES: u32 = 2;
+
+/// A step the device never answered, named for the log and the message shown.
+struct Stalled(&'static str);
+
+enum OpenError {
+    Stalled(&'static str),
+    /// The device turned a request down part-way through; it usually accepts it the next time
+    /// (a KICKR CORE on Linux answered a subscription with ATT error 0x0e once, #142).
+    Refused(String),
+    Failed(String),
+}
+
+impl From<Stalled> for OpenError {
+    fn from(s: Stalled) -> Self {
+        OpenError::Stalled(s.0)
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(e: String) -> Self {
+        OpenError::Failed(e)
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(e: &str) -> Self {
+        OpenError::Failed(e.into())
+    }
+}
+
+/// Runs one Bluetooth step with a time limit. The operating system waits for ever on a device
+/// that has stopped answering (seen with an Elite Direto X on macOS, #138), so give up on it.
+async fn step<T>(limit: Duration, what: &'static str, fut: impl std::future::Future<Output = Result<T, btleplug::Error>>) -> Result<Result<T, btleplug::Error>, Stalled> {
+    tokio::time::timeout(limit, fut).await.map_err(|_| Stalled(what))
 }
 
 impl Ble {
@@ -151,6 +247,8 @@ impl Ble {
                     let _ = devices.app().emit("ble:candidates", &found);
                     sent = found;
                 }
+                // Judgement call: often enough that a sensor appears in the list almost as it
+                // wakes, rarely enough not to busy the OS's Bluetooth stack.
                 tokio::time::sleep(Duration::from_millis(600)).await;
             }
             // Leave the radio on while remembered sensors are still being looked for.
@@ -240,6 +338,8 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
 
     let (control_tx, control_rx) = mpsc::unbounded_channel::<TrainerCommand>();
     let (stop_tx, stop_rx) = watch::channel(false);
+    // Listed straight away as "connecting" so the rider sees something happen. The kind is a
+    // placeholder until `open_once` has seen the services; it is set there.
     let info = DeviceInfo { id: id.clone(), name, transport: Transport::Ble, kind: DeviceKind::Hr, status: DeviceStatus::Connecting, controllable: false, readings: Readings::default() };
     let handle = Handle {
         control: Some(Box::new(move |cmd| {
@@ -250,27 +350,34 @@ async fn open_link(devices: Arc<Devices>, peripheral: Peripheral, peripheral_id:
         }),
     };
     if !devices.add(info, handle) {
+        // Already listed: another connection to it is under way or done.
         return Ok(());
     }
 
-    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx };
-    let first = match tokio::time::timeout(Duration::from_secs(25), link.open()).await {
-        Ok(Ok(session)) => session,
-        Ok(Err(e)) => {
+    let expect = devices.remembered().kind_of(peripheral_id);
+    let mut link = Link { peripheral, devices: devices.clone(), id: id.clone(), control_rx, stop_rx, expect, wahoo: WahooControl::default() };
+    let failed = match tokio::time::timeout(OPEN_TIMEOUT, link.open()).await {
+        Ok(Ok(session)) => Ok(session),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(format!("Timed out connecting to the sensor after {} s.", OPEN_TIMEOUT.as_secs())),
+    };
+    let first = match failed {
+        Ok(session) => session,
+        Err(e) => {
             diag::event("dev", format!("dev={id} first connection failed: {e}"));
             devices.remove(&id);
+            devices.set_problem(peripheral_id, Some(e.clone()));
             let _ = link.peripheral.disconnect().await;
             return Err(e);
         }
-        Err(_) => {
-            diag::event("dev", format!("dev={id} first connection failed: timed out after 25 s"));
-            devices.remove(&id);
-            let _ = link.peripheral.disconnect().await;
-            return Err("Timed out connecting to the sensor.".into());
-        }
     };
+    devices.set_problem(peripheral_id, None);
+    // Remembered only once a connection has worked, so a device that was never usable isn't
+    // looked for at every launch.
     let name = devices.snapshot().devices.into_iter().find(|d| d.id == id).map(|d| d.name).unwrap_or_default();
-    devices.change_remembered(|r| r.add_ble(peripheral_id, &name));
+    if let Some(kind) = link.expect {
+        devices.change_remembered(|r| r.add_ble(peripheral_id, &name, kind));
+    }
     tauri::async_runtime::spawn(link.run(first));
     Ok(())
 }
@@ -290,6 +397,24 @@ struct Session {
 enum Dialect {
     Ftms,
     TacxFec,
+    Wahoo,
+}
+
+/// How long a Wahoo trainer is left alone between writes.
+const WAHOO_PAUSE: Duration = Duration::from_millis(100);
+/// Refusals in a row before the log says that the trainer can't be controlled.
+const WAHOO_REFUSALS: u32 = 5;
+
+/// Writes to a Wahoo trainer, which refuses a write while it is still busy with the last one.
+async fn write_retrying(p: &Peripheral, ch: &Characteristic, packet: &[u8], write_type: WriteType) -> btleplug::Result<()> {
+    let mut tries = 1;
+    loop {
+        match p.write(ch, packet, write_type).await {
+            Err(_) if tries < 4 => tokio::time::sleep(WAHOO_PAUSE).await,
+            done => return done,
+        }
+        tries += 1;
+    }
 }
 
 struct Link {
@@ -298,11 +423,51 @@ struct Link {
     id: String,
     control_rx: mpsc::UnboundedReceiver<TrainerCommand>,
     stop_rx: watch::Receiver<bool>,
+    /// What the device was when it last connected. A trainer that comes back offering less is
+    /// tried again rather than set up as a lesser sensor.
+    expect: Option<DeviceKind>,
+    /// What a trainer on Wahoo's own control was last told.
+    wahoo: WahooControl,
 }
 
 impl Link {
-    /// Connects, discovers what the device is, and subscribes to its measurements.
+    /// Connects, discovers what the device is, and subscribes to its measurements. A device that
+    /// stops answering or turns a subscription down part-way is disconnected and tried once more:
+    /// a trainer still holding on to a connection from moments before usually answers the second time.
+    /// The 1.5 s pause before that try is a judgement call (#139): a moment for the device to let
+    /// go of the connection that just failed.
     async fn open(&mut self) -> Result<Session, String> {
+        let mut tries = 1;
+        loop {
+            let last = tries == OPEN_TRIES;
+            match self.open_once(last).await {
+                Ok(session) => return Ok(session),
+                Err(OpenError::Failed(e)) => return Err(e),
+                Err(OpenError::Refused(e)) => {
+                    diag::event("ble", format!("dev={} {e} ({tries} of {OPEN_TRIES})", self.id));
+                    let _ = self.peripheral.disconnect().await;
+                    if last {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tries += 1;
+                }
+                Err(OpenError::Stalled(what)) => {
+                    diag::event("ble", format!("dev={} stopped answering while {what} ({tries} of {OPEN_TRIES})", self.id));
+                    let _ = self.peripheral.disconnect().await;
+                    if last {
+                        return Err(format!("The sensor stopped answering while {what}. Turn it off and on again, then try again."));
+                    }
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    tries += 1;
+                }
+            }
+        }
+    }
+
+    /// One try at [`Link::open`]. On the `last` try, a trainer whose controls stop answering is
+    /// kept for its measurements rather than lost altogether.
+    async fn open_once(&mut self, last: bool) -> Result<Session, OpenError> {
         let p = &self.peripheral;
         let id = self.id.clone();
         let started = std::time::Instant::now();
@@ -310,12 +475,27 @@ impl Link {
             p.connect().await.map_err(|e| format!("Could not connect: {e}"))?;
         }
         diag::event("ble", format!("dev={id} link up after {} ms", started.elapsed().as_millis()));
-        p.discover_services().await.map_err(err)?;
-        let chars = p.characteristics();
-        for s in p.services() {
-            let list: Vec<String> = s.characteristics.iter().map(|c| format!("{}({})", short_uuid(&c.uuid), props(c.properties))).collect();
-            diag::event("ble", format!("dev={id} service {} chars=[{}]", short_uuid(&s.uuid), list.join(" ")));
-        }
+        // Windows sometimes hands back a trainer's services with nothing in them, most often
+        // while another app on the computer is connected to it. Connect again and look again.
+        let mut tries = 1;
+        let chars = loop {
+            step(DISCOVER_TIMEOUT, "finding its services", p.discover_services()).await?.map_err(err)?;
+            let mut found = Vec::new();
+            for s in p.services() {
+                let list: Vec<String> = s.characteristics.iter().map(|c| format!("{}({})", short_uuid(&c.uuid), props(c.properties))).collect();
+                diag::event("ble", format!("dev={id} service {} chars=[{}]", short_uuid(&s.uuid), list.join(" ")));
+                found.push((s.uuid, s.characteristics.iter().map(|c| c.uuid).collect::<Vec<_>>()));
+            }
+            let Some(why) = incomplete(&found, self.expect) else { break p.characteristics() };
+            if tries >= DISCOVERY_TRIES {
+                return Err(format!("The sensor connected, but {why}. Another app on this computer may be connected to it: close other cycling apps, then try again.").into());
+            }
+            diag::event("ble", format!("dev={id} {why}; connecting again ({tries} of {DISCOVERY_TRIES})"));
+            let _ = p.disconnect().await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            p.connect().await.map_err(|e| format!("Could not connect: {e}"))?;
+            tries += 1;
+        };
         let find = |service: Uuid, characteristic: Uuid| chars.iter().find(|c| c.service_uuid == service && c.uuid == characteristic).cloned();
 
         let ibd = find(uuid_from_u16(SVC_FTMS), uuid_from_u16(CHR_INDOOR_BIKE_DATA));
@@ -323,6 +503,7 @@ impl Link {
         let tacx_rx = find(Uuid::from_u128(SVC_TACX_FEC), Uuid::from_u128(CHR_TACX_NOTIFY));
         let tacx_tx = find(Uuid::from_u128(SVC_TACX_FEC), Uuid::from_u128(CHR_TACX_WRITE));
         let power = find(uuid_from_u16(SVC_CYCLING_POWER), uuid_from_u16(CHR_CYCLING_POWER));
+        let wahoo_cp = find(uuid_from_u16(SVC_CYCLING_POWER), Uuid::from_u128(CHR_WAHOO_CONTROL));
         let hr = find(uuid_from_u16(SVC_HEART_RATE), uuid_from_u16(CHR_HEART_RATE));
         let csc = find(uuid_from_u16(SVC_CSC), uuid_from_u16(CHR_CSC));
         let obc_buttons = find(Uuid::from_u128(SVC_OBC), Uuid::from_u128(CHR_OBC_BUTTONS));
@@ -330,9 +511,14 @@ impl Link {
 
         // Tacx's FE-C tunnel is only used when the trainer has no standard FTMS service.
         let tacx_rx = if ibd.is_some() { None } else { tacx_rx };
-        let kind = if ibd.is_some() || tacx_rx.is_some() {
+        // Likewise Wahoo's own control, which newer KICKRs offer next to FTMS.
+        let wahoo_cp = if ibd.is_some() || tacx_rx.is_some() { None } else { wahoo_cp };
+        // A device offering several services is listed as the most capable thing it is: a
+        // trainer with power and heart rate is a trainer. Its other readings are still used.
+        // With Wahoo's control it counts as a power meter until that control is set up, below.
+        let mut kind = if ibd.is_some() || tacx_rx.is_some() {
             DeviceKind::Trainer
-        } else if power.is_some() {
+        } else if power.is_some() || wahoo_cp.is_some() {
             DeviceKind::Power
         } else if hr.is_some() {
             DeviceKind::Hr
@@ -344,23 +530,25 @@ impl Link {
         } else {
             return Err("This device has no cycling sensors.".into());
         };
-
         diag::event(
             "ble",
             format!(
-                "dev={id} kind={kind:?} using ftms={} tacx_fec={} power={} hr={} csc={} obc={}",
+                "dev={id} kind={kind:?} using ftms={} tacx_fec={} wahoo={} power={} hr={} csc={} obc={}",
                 ibd.is_some(),
                 tacx_rx.is_some(),
+                wahoo_cp.is_some(),
                 power.is_some(),
                 hr.is_some(),
                 csc.is_some(),
                 obc_buttons.is_some()
             ),
         );
+        // Every measurement the device offers is subscribed, not only the one its kind suggests:
+        // the hub picks the best source for each metric across all devices.
         for c in [&ibd, &tacx_rx, &power, &hr, &csc].into_iter().flatten() {
-            if let Err(e) = p.subscribe(c).await {
+            if let Err(e) = step(STEP_TIMEOUT, "subscribing to its measurements", p.subscribe(c)).await? {
                 diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
-                return Err(format!("Could not subscribe to measurements: {e}"));
+                return Err(OpenError::Refused(format!("Could not subscribe to measurements: {e}")));
             }
         }
 
@@ -368,28 +556,63 @@ impl Link {
         if let (Some(cp), true) = (&ftms_cp, ibd.is_some()) {
             // The control point answers by indication; it must be subscribed before any write.
             let ready = async {
-                p.subscribe(cp).await?;
-                p.write(cp, &FTMS_REQUEST_CONTROL, WriteType::WithResponse).await?;
+                if let Err(e) = step(STEP_TIMEOUT, "subscribing to the trainer controls", p.subscribe(cp)).await? {
+                    return Ok(Err(e));
+                }
+                if let Err(e) = step(STEP_TIMEOUT, "asking for control of the trainer", p.write(cp, &FTMS_REQUEST_CONTROL, WriteType::WithResponse)).await? {
+                    return Ok(Err(e));
+                }
                 // Some trainers reject "start" when already started; that is fine.
-                let _ = p.write(cp, &FTMS_START, WriteType::WithResponse).await;
-                Ok::<_, btleplug::Error>(())
+                let _ = step(STEP_TIMEOUT, "starting the trainer", p.write(cp, &FTMS_START, WriteType::WithResponse)).await?;
+                Ok::<_, Stalled>(Ok(()))
             };
             match ready.await {
-                Ok(()) => control = Some((cp.clone(), Dialect::Ftms)),
+                Ok(Ok(())) => control = Some((cp.clone(), Dialect::Ftms)),
                 // Read-only FTMS (some spin bikes): still useful as a power/cadence source.
-                Err(e) => diag::event("ble", format!("dev={id} FTMS control failed: {e}")),
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} FTMS control failed: {e}")),
+                Err(Stalled(what)) if last => diag::event("ble", format!("dev={id} stopped answering while {what}; using it for measurements only")),
+                Err(stalled) => return Err(stalled.into()),
             }
         } else if let (Some(tx), true) = (&tacx_tx, tacx_rx.is_some()) {
+            // The tunnel needs no set-up: pages written to it go straight to the trainer.
             control = Some((tx.clone(), Dialect::TacxFec));
+        } else if let Some(cp) = &wahoo_cp {
+            self.wahoo.reset();
+            // It answers by indication too, so subscribe before any write.
+            let ready = async {
+                if let Err(e) = step(STEP_TIMEOUT, "subscribing to the trainer controls", p.subscribe(cp)).await? {
+                    return Ok(Err(e));
+                }
+                step(STEP_TIMEOUT, "asking for control of the trainer", write_retrying(p, cp, &WAHOO_UNLOCK, WriteType::WithResponse)).await
+            };
+            match ready.await {
+                Ok(Ok(())) => {
+                    control = Some((cp.clone(), Dialect::Wahoo));
+                    kind = DeviceKind::Trainer;
+                }
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} Wahoo control failed: {e}")),
+                Err(Stalled(what)) if last => diag::event("ble", format!("dev={id} stopped answering while {what}; using it for measurements only")),
+                Err(stalled) => return Err(stalled.into()),
+            }
+        }
+
+        // Remembered once control is set up: a trainer on Wahoo's own control only becomes one there.
+        if self.expect.is_none_or(|e| rank(kind) >= rank(e)) {
+            self.expect = Some(kind);
         }
 
         // A trainer or sensor whose buttons fail is still worth keeping for its measurements.
         let obc_buttons = match &obc_buttons {
-            Some(c) => match p.subscribe(c).await {
-                Ok(()) => obc_buttons,
-                Err(e) if kind == DeviceKind::Controller => return Err(format!("Could not subscribe to the buttons: {e}")),
-                Err(e) => {
+            Some(c) => match step(STEP_TIMEOUT, "subscribing to its buttons", p.subscribe(c)).await {
+                Ok(Ok(())) => obc_buttons,
+                Err(stalled) if kind == DeviceKind::Controller => return Err(stalled.into()),
+                Ok(Err(e)) if kind == DeviceKind::Controller => return Err(format!("Could not subscribe to the buttons: {e}").into()),
+                Ok(Err(e)) => {
                     diag::event("ble", format!("dev={id} subscribe chr={} failed: {e}", short_uuid(&c.uuid)));
+                    None
+                }
+                Err(Stalled(what)) => {
+                    diag::event("ble", format!("dev={id} stopped answering while {what}; carrying on without them"));
                     None
                 }
             },
@@ -397,10 +620,12 @@ impl Link {
         };
         // OpenBikeControl: tell the controller which app this is and which buttons it uses.
         if let (Some(c), true) = (&obc_app_info, obc_buttons.is_some()) {
-            let info = obc::app_info("velopopuli", env!("CARGO_PKG_VERSION"));
+            let info = obc::app_info("velopopuli", crate::VERSION);
             let write_type = if c.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
-            if let Err(e) = p.write(c, &info, write_type).await {
-                diag::event("ble", format!("dev={id} OpenBikeControl app info failed: {e}"));
+            match step(STEP_TIMEOUT, "telling the controller about the app", p.write(c, &info, write_type)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => diag::event("ble", format!("dev={id} OpenBikeControl app info failed: {e}")),
+                Err(Stalled(what)) => diag::event("ble", format!("dev={id} stopped answering while {what}; carrying on")),
             }
         }
 
@@ -414,6 +639,7 @@ impl Link {
                 match &control {
                     Some((c, Dialect::Ftms)) => format!("ftms via {}", short_uuid(&c.uuid)),
                     Some((c, Dialect::TacxFec)) => format!("tacx-fec via {}", short_uuid(&c.uuid)),
+                    Some((c, Dialect::Wahoo)) => format!("wahoo via {}", short_uuid(&c.uuid)),
                     None => "none".into(),
                 }
             ),
@@ -423,6 +649,8 @@ impl Link {
             d.controllable = controllable;
             d.status = DeviceStatus::Connected;
         });
+        // Spec: crank revolutions are 16 bits and wheel revolutions 32 bits in both profiles;
+        // event times tick at 1/1024 s, except the Cycling Power wheel time at 1/2048 s.
         Ok(Session {
             notifications,
             control,
@@ -444,19 +672,21 @@ impl Link {
             }
             self.devices.set_status(&self.id, DeviceStatus::Searching);
             // Sensors drop out when they sleep or the trainer power-cycles; retry until removed.
+            // The 3 s pause is a judgement call: soon enough that a short dropout mid-ride is
+            // barely noticed, long enough not to hammer a device that is switched off.
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                 _ = self.stop_rx.changed() => break,
             }
             diag::event("ble", format!("dev={} reconnecting", self.id));
-            match tokio::time::timeout(Duration::from_secs(20), self.open()).await {
+            match tokio::time::timeout(OPEN_TIMEOUT, self.open()).await {
                 Ok(Ok(s)) => session = Some(s),
                 Ok(Err(e)) => {
                     diag::event("dev", format!("dev={} reconnect failed: {e}", self.id));
                     let _ = self.peripheral.disconnect().await;
                 }
                 Err(_) => {
-                    diag::event("dev", format!("dev={} reconnect failed: timed out after 20 s", self.id));
+                    diag::event("dev", format!("dev={} reconnect failed: timed out after {} s", self.id, OPEN_TIMEOUT.as_secs()));
                     let _ = self.peripheral.disconnect().await;
                 }
             }
@@ -466,6 +696,7 @@ impl Link {
 
     /// Returns true when the device was removed by the user, false when the link dropped.
     async fn pump(&mut self, mut s: Session) -> bool {
+        // Judgement call: a dropout is noticed within 2 s, and the check is cheap.
         let mut liveness = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
@@ -501,7 +732,7 @@ impl Link {
         }
     }
 
-    async fn write(&self, control: &Option<(Characteristic, Dialect)>, cmd: TrainerCommand) {
+    async fn write(&mut self, control: &Option<(Characteristic, Dialect)>, cmd: TrainerCommand) {
         let Some((ch, dialect)) = control else { return };
         let write_type = if ch.properties.contains(CharPropFlags::WRITE) { WriteType::WithResponse } else { WriteType::WithoutResponse };
         let packets: Vec<Vec<u8>> = match (dialect, cmd) {
@@ -509,17 +740,37 @@ impl Link {
             (Dialect::Ftms, TrainerCommand::TargetPower(w)) => vec![ftms_target_power(w).to_vec()],
             (Dialect::Ftms, TrainerCommand::UserConfig { .. }) => vec![],
             // Each FE-C page travels as a whole ANT "acknowledged data" message on channel 5.
+            // Channel 5 came with the first version and has worked with Tacx's tunnel since;
+            // there's no record of it being checked against Tacx's documentation.
             (Dialect::TacxFec, cmd) => fec_pages(cmd).into_iter().map(|page| encode_message(msg::ACKNOWLEDGED_DATA, &[&[5u8][..], &page[..]].concat())).collect(),
+            (Dialect::Wahoo, cmd) => self.wahoo.packets(cmd),
         };
-        for packet in packets {
-            match self.peripheral.write(ch, &packet, write_type).await {
-                Ok(()) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
-                Err(e) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(&packet))),
+        for (i, packet) in packets.iter().enumerate() {
+            if *dialect == Dialect::Wahoo && i > 0 {
+                tokio::time::sleep(WAHOO_PAUSE).await;
+            }
+            // An unanswered write would hold up the measurements too, so it gets a time limit.
+            let sent = match dialect {
+                Dialect::Wahoo => step(STEP_TIMEOUT, "sending a command", write_retrying(&self.peripheral, ch, packet, write_type)).await,
+                _ => step(STEP_TIMEOUT, "sending a command", self.peripheral.write(ch, packet, write_type)).await,
+            };
+            let delivered = matches!(sent, Ok(Ok(())));
+            match sent {
+                Ok(Ok(())) => diag::raw("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={}", self.id, short_uuid(&ch.uuid), diag::hex(packet))),
+                Ok(Err(e)) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: {e}", self.id, short_uuid(&ch.uuid), diag::hex(packet))),
+                Err(_) => diag::event("ble:tx", format!("dev={} chr={} cmd={cmd:?} hex={} failed: no answer after {} s", self.id, short_uuid(&ch.uuid), diag::hex(packet), STEP_TIMEOUT.as_secs())),
+            }
+            if *dialect == Dialect::Wahoo && !delivered {
+                // Neither this packet nor the ones after it got through: send them again next time.
+                for unsent in &packets[i..] {
+                    self.wahoo.forget(unsent[0]);
+                }
+                break;
             }
         }
     }
 
-    fn on_notification(&self, s: &mut Session, n: ValueNotification) {
+    fn on_notification(&mut self, s: &mut Session, n: ValueNotification) {
         let v = &n.value;
         let now = now_ms();
         let readings = if n.uuid == uuid_from_u16(CHR_INDOOR_BIKE_DATA) {
@@ -541,7 +792,16 @@ impl Link {
             })
         } else if n.uuid == Uuid::from_u128(CHR_TACX_NOTIFY) {
             // Payload is a whole ANT message: SYNC, len, id, channel, 8-byte page, checksum.
+            // Only the page is used; anything shorter or not starting with SYNC is ignored.
             (v.len() >= 12 && v[0] == 0xa4).then(|| <[u8; 8]>::try_from(&v[4..12]).ok()).flatten().and_then(|page| decode_fec(&page))
+        } else if n.uuid == Uuid::from_u128(CHR_WAHOO_CONTROL) {
+            if let Some((op, in_a_row)) = self.wahoo.reply(v) {
+                diag::event("ble", format!("dev={} refused Wahoo command {op:02x}: {}", self.id, diag::hex(v)));
+                if in_a_row == WAHOO_REFUSALS {
+                    diag::event("ble", format!("dev={} has refused {in_a_row} Wahoo commands in a row, even after unlocking it again: resistance isn't being controlled", self.id));
+                }
+            }
+            None
         } else if n.uuid == Uuid::from_u128(CHR_OBC_BUTTONS) {
             // Presses are tracked outside a ride too, so a button held when one starts doesn't count as a press.
             let ctx = self.devices.controller_context();
@@ -580,4 +840,58 @@ fn props(p: CharPropFlags) -> String {
         .filter(|(f, _)| p.contains(*f))
         .map(|(_, c)| *c)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_the_device_never_answers_is_given_up_on() {
+        tauri::async_runtime::block_on(async {
+            let stuck = step(Duration::from_millis(50), "asking for control of the trainer", std::future::pending::<Result<(), btleplug::Error>>()).await;
+            assert!(matches!(stuck, Err(Stalled("asking for control of the trainer"))));
+            let answered = step(Duration::from_millis(50), "starting the trainer", async { Ok::<_, btleplug::Error>(7) }).await;
+            assert!(matches!(answered, Ok(Ok(7))));
+        });
+    }
+
+    fn svc(id: u16, chars: &[u16]) -> (Uuid, Vec<Uuid>) {
+        (uuid_from_u16(id), chars.iter().map(|&c| uuid_from_u16(c)).collect())
+    }
+
+    #[test]
+    fn a_trainer_whose_services_come_back_empty_is_tried_again() {
+        // #127: Windows gave the KICKR's power and FTMS services no characteristics, leaving only heart rate.
+        let short = [svc(SVC_CYCLING_POWER, &[]), svc(SVC_FTMS, &[]), svc(SVC_HEART_RATE, &[CHR_HEART_RATE])];
+        assert!(incomplete(&short, None).is_some());
+        let whole = [svc(SVC_CYCLING_POWER, &[CHR_CYCLING_POWER]), svc(SVC_FTMS, &[CHR_INDOOR_BIKE_DATA, CHR_FTMS_CONTROL_POINT]), svc(SVC_HEART_RATE, &[CHR_HEART_RATE])];
+        assert_eq!(incomplete(&whole, None), None);
+        assert_eq!(incomplete(&whole, Some(DeviceKind::Trainer)), None);
+    }
+
+    #[test]
+    fn an_empty_extra_service_does_not_matter_when_the_trainer_is_there() {
+        let services = [svc(SVC_CYCLING_POWER, &[]), svc(SVC_FTMS, &[CHR_INDOOR_BIKE_DATA, CHR_FTMS_CONTROL_POINT])];
+        assert_eq!(incomplete(&services, Some(DeviceKind::Trainer)), None);
+    }
+
+    #[test]
+    fn a_remembered_wahoo_trainer_is_whole_with_its_own_controls() {
+        // A KICKR SNAP (#146) is a trainer only through Wahoo's characteristic in the power service.
+        let wahoo = (uuid_from_u16(SVC_CYCLING_POWER), vec![uuid_from_u16(CHR_CYCLING_POWER), Uuid::from_u128(CHR_WAHOO_CONTROL)]);
+        assert_eq!(incomplete(&[wahoo], Some(DeviceKind::Trainer)), None);
+        let controls_missing = [svc(SVC_CYCLING_POWER, &[CHR_CYCLING_POWER])];
+        assert!(incomplete(&controls_missing, Some(DeviceKind::Trainer)).is_some());
+    }
+
+    #[test]
+    fn a_remembered_trainer_does_not_come_back_as_a_lesser_sensor() {
+        let hr_only = [svc(SVC_HEART_RATE, &[CHR_HEART_RATE])];
+        assert!(incomplete(&hr_only, Some(DeviceKind::Trainer)).is_some());
+        assert!(incomplete(&hr_only, Some(DeviceKind::Power)).is_some());
+        assert_eq!(incomplete(&hr_only, Some(DeviceKind::Hr)), None);
+        assert_eq!(incomplete(&hr_only, None), None);
+        assert!(rank(DeviceKind::Trainer) > rank(DeviceKind::Power) && rank(DeviceKind::Power) > rank(DeviceKind::Hr));
+    }
 }

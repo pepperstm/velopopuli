@@ -33,6 +33,8 @@ pub struct Track {
 }
 
 /// Herne Hill Velodrome, London: opened in 1891, the track events of the 1948 Olympics, 450 m.
+/// The oval (length, radius, centre, axis, start) must stay the same as OpenBikeNet's
+/// `herne-hill-450` (OpenBikeNet/protocol#6, #75), so riders from other apps line up with ours.
 /// Sources give its banking as anything from 18° to 30°; 26° (the 1992 rebuild) has the most behind it.
 pub const HERNE_HILL: Track = Track {
     id: "herne-hill",

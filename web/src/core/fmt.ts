@@ -1,3 +1,6 @@
+// Formatting numbers for riders: times, distances, speeds and heights in metric or imperial,
+// and a few shared colour scales. Display only; nothing here feeds back into the ride.
+
 export type Units = 'metric' | 'imperial'
 
 export function fmtTime(s: number): string {
@@ -43,6 +46,12 @@ export function zoneColor(power: number, ftp: number): string {
   if (r < 1.2) return '#ff9a3c'
   if (r < 1.5) return '#ff5a4a'
   return '#d44aff'
+}
+
+/** Coggan zone number for a power. */
+export function powerZone(power: number, ftp: number): number {
+  const r = ftp > 0 ? power / ftp : 0
+  return [0.55, 0.75, 0.9, 1.05, 1.2, 1.5].filter((l) => r >= l).length + 1
 }
 
 export function gradeColor(grade: number): string {

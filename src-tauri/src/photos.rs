@@ -79,6 +79,8 @@ pub async fn along(http: &reqwest::Client, store: &Store, route_id: &str, route:
         return Err("Add a Mapillary client token in Settings to see street-level photos.".into());
     }
     let mut boxes = boxes(route);
+    // At most 400 boxes of 400 m (160 km of route), six requests at a time: judgement calls that
+    // keep a long route from making thousands of requests to Mapillary.
     boxes.truncate(400);
     let results: Vec<Result<Vec<PhotoCandidate>, String>> = stream::iter(boxes).map(|b| fetch_box(http, token, b)).buffer_unordered(6).collect().await;
     // A bad token fails every request; report that rather than "no photos".

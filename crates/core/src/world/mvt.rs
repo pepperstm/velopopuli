@@ -11,8 +11,10 @@ use super::height::hash2;
 use super::scenery::{Area, AreaKind, Crossing, Road, RoadKind, Waterway, WaterwayKind};
 use crate::gpx::Route;
 
-/// The zoom level at which the tiles include every building.
+/// The zoom level at which the tiles include every building. Set by the Shortbread schema, whose
+/// tiles go no deeper than 14 and carry all buildings only there.
 pub const MAP_ZOOM: u32 = 14;
+/// Spec (Mapbox Vector Tile 2.1): the geometry types.
 const POINT: u64 = 1;
 const LINE: u64 = 2;
 const POLYGON: u64 = 3;

@@ -24,14 +24,17 @@ Import a GPX from anywhere, plan one on the map, or pick from your Strava routes
 **Do I have to pair my trainer every time?**
 No. Pair it once and it connects by itself next time you open the app, as soon as it wakes up.
 
+**Can I change how the app looks?**
+Yes, from 0.4.0 (in the [release candidates](https://github.com/pepperstm/velopopuli/releases) for now): **Settings → Rider → Theme**. **Glass**, the default, has frosted panels over a softly lit background, like the website. **Simple** has flat, solid panels. The theme changes the screens around the ride, not the 3D world.
+
 **Why wasn't my ride saved?**
-Rides under a minute aren't saved. The app warns you if you press **End ride** before then.
+Rides under a minute aren't saved. The app warns you if you press **End ride** before then. If the app closed mid-ride, open it again: it offers to carry the ride on or save it (see [[Riding#if-the-app-closes-mid-ride]]).
 
 **Can I ride with friends?**
 Yes, see [[Group rides and self-hosting]]. For now one of you runs the small relay server.
 
 **Does it work with Apple Health or my watch?**
-Not at the moment. Rides are saved as standard FIT files, which most platforms import, and go to [[Strava]] or [[Dreeve]] directly. A watch that broadcasts heart rate over Bluetooth works as a heart-rate sensor.
+Not at the moment. Rides are saved as standard FIT files, which most platforms import, and go to [[Strava]], [[Dreeve]] or [[Intervals.icu|Intervals-icu]] directly. A watch that broadcasts heart rate over Bluetooth works as a heart-rate sensor.
 
 **How do I report a bug?**
 See [[Reporting problems]]: the app builds the report for you.

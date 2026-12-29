@@ -1,5 +1,15 @@
 //! One ride in progress: owns the simulation, drives the trainer, streams
 //! state to the UI and, at the end, writes the recording and updates progress.
+//!
+//! The flow: [`Session::prepare`] loads the route and builds its world (downloading map
+//! and terrain data if needed); [`Session::start`] spawns the simulation thread (`run`) and
+//! the checkpoint saver (`crate::checkpoint`); commands from the page (pause, shift, lap…)
+//! change the shared [`RideEngine`] under its mutex; [`Session::finish`] stops both threads
+//! and calls [`save_ride`]. The engine itself, and everything it computes, is in
+//! `velopopuli_core::ride`; this file only wires it to the devices, the page and the store.
+//!
+//! The simulation runs on a plain thread, not an async task, so a busy async runtime
+//! (downloads, Bluetooth) can't delay a physics tick.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,13 +25,14 @@ use velopopuli_core::fit::encode_fit;
 use velopopuli_core::fitness::{estimate_ftp, power_curve};
 use velopopuli_core::gamify::{apply_ride, streaks, RideFacts};
 use velopopuli_core::gearing;
-use velopopuli_core::gpx::{build_route, demo_route, parse_gpx, Climb, Route};
-use velopopuli_core::ride::{ClimbResult, RideEngine, RideInput, RideOptions, Rival, RivalKind, SegmentLive, SegmentResult};
+use velopopuli_core::gpx::{build_route, demo_points, demo_route, parse_gpx, Climb, Direction, Route};
+use velopopuli_core::ride::{freewheel_grade, ClimbResult, LapResult, RideEngine, RideInput, RideOptions, RideProgress, Rival, RivalKind, SegmentLive, SegmentResult};
 use velopopuli_core::segments::{Segment, SegmentSource};
 use velopopuli_core::types::{Course, PersonalBest, Profile, RideSummary, Settings, TrainerMode};
 use velopopuli_core::workout::{Workout, WorkoutPos};
 use velopopuli_core::world::{align_dem_with, landmarks, route_structures, Landmark, SceneryCounts, World, WorldLayout, LAYOUT};
 
+use crate::checkpoint;
 use crate::devices::sim::DemoRider;
 use crate::devices::Devices;
 use crate::group::GroupLink;
@@ -32,8 +43,14 @@ use crate::{mapdata, now_ms, terrain};
 
 pub const DEMO_ROUTE_ID: &str = "demo";
 /// Rides shorter than this many seconds aren't worth a file, a history entry or an upload.
-const MIN_SAMPLES: usize = 60;
+/// (The engine records one sample a second.) Judgement call: a minute.
+pub const MIN_SAMPLES: usize = 60;
+/// 50 Hz physics. Judgement call: smooth enough that speed and position never visibly step,
+/// cheap enough to be nothing next to drawing. The real interval is measured each tick, so a
+/// late wake-up only means a slightly bigger step, not lost time.
 const TICK: Duration = Duration::from_millis(20);
+/// 20 Hz state to the page. Judgement call: faster than any number on screen needs, and the
+/// ride screen glides the rider between states itself (`web/src/ui/Ride.tsx`).
 const EMIT_EVERY: Duration = Duration::from_millis(50);
 
 #[derive(serde::Deserialize)]
@@ -43,7 +60,7 @@ struct StoredRoute {
 }
 
 /// What the rider chose before setting off.
-#[derive(serde::Deserialize, Default, Clone)]
+#[derive(serde::Deserialize, Serialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RideRequest {
     pub route_id: String,
@@ -56,12 +73,35 @@ pub struct RideRequest {
     pub laps: Option<u32>,
     /// A closed race (crowd barriers) or a road ride (the open road).
     pub course: Course,
+    /// Which way to ride the route. A velodrome's track and group rides go forward.
+    pub direction: Direction,
+    /// Carry on the ride in the checkpoint (whose own request is used instead of this one).
+    /// Not serialised, so the request stored in a checkpoint never asks to resume itself.
+    #[serde(skip_serializing)]
+    pub resume: bool,
 }
 
 /// Days since the Unix epoch in local time.
 pub fn local_day(ms: u64) -> i64 {
     let t = Local.timestamp_millis_opt(ms as i64).single().unwrap_or_else(Local::now);
     (t.date_naive() - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days()
+}
+
+/// A route ridden in `direction`: reversed, or there and back.
+pub fn load_route_in(store: &Store, id: &str, direction: Direction) -> Result<Route, String> {
+    if direction == Direction::Forward {
+        return load_route(store, id);
+    }
+    if velopopuli_core::velodrome::track_for(id).is_some() {
+        return Err("A velodrome's track is ridden in its own direction.".into());
+    }
+    let (name, points) = if id == DEMO_ROUTE_ID {
+        ("Demo Loop".to_string(), demo_points())
+    } else {
+        let stored: StoredRoute = store.get(&format!("route-{id}")).ok_or("This route is no longer in your library.")?;
+        (stored.name, parse_gpx(&stored.gpx)?.1)
+    };
+    build_route(&format!("{name}{}", direction.suffix()), &direction.apply(&points))
 }
 
 pub fn load_route(store: &Store, id: &str) -> Result<Route, String> {
@@ -134,6 +174,8 @@ struct RideState<'a> {
     distance: f64,
     /// Current lap, from 1.
     lap: u32,
+    /// The lap just finished, shown for a few seconds.
+    lap_result: Option<&'a LapResult>,
     /// Total distance ridden, over all laps.
     ridden: f64,
     speed: f64,
@@ -152,6 +194,8 @@ struct RideState<'a> {
     ele: f64,
     ascent: f64,
     moving: bool,
+    /// Rolling along without pedalling.
+    freewheeling: bool,
     paused: bool,
     finished: bool,
     has_power: bool,
@@ -185,13 +229,33 @@ pub struct Session {
     group: Option<Arc<GroupLink>>,
     imported_ghosts: Vec<String>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Saves the ride now and then, so it survives the app quitting.
+    checkpointer: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// A ride set up and ready to ride: the route, its world and the engine.
+pub struct Prepared {
+    route: Arc<Route>,
+    world: Arc<World>,
+    pub engine: RideEngine,
+    pub settings: Settings,
+    init: RideInit,
+    pub imported_ghosts: Vec<String>,
+    /// The route's id with its direction: personal bests and best times are kept under it.
+    pub ride_key: String,
 }
 
 impl Session {
-    pub async fn start(app: &AppHandle, store: &Store, http: &reqwest::Client, devices: Arc<Devices>, demo: Arc<DemoRider>, req: &RideRequest) -> Result<(Arc<Session>, RideInit), String> {
+    /// Sets a ride up: loads the route, builds its world and the engine, without starting it.
+    pub async fn prepare(app: &AppHandle, store: &Store, http: &reqwest::Client, req: &RideRequest) -> Result<Prepared, String> {
         let route_id = req.route_id.as_str();
         let settings: Settings = store.get("settings").unwrap_or_default();
-        let mut route = load_route(store, route_id)?;
+        // A velodrome's track has its own direction, and everyone in a group ride rides the same way.
+        let group_ride = req.group_room.as_deref().is_some_and(|r| !r.trim().is_empty());
+        let direction = if group_ride || velopopuli_core::velodrome::track_for(route_id).is_some() { Direction::Forward } else { req.direction };
+        let forward = direction == Direction::Forward;
+        let ride_key = format!("{route_id}{}", direction.key());
+        let mut route = load_route_in(store, route_id, direction)?;
 
         // The demo loop is synthetic, so there is no real place to fetch data for.
         let real_place = route_id != DEMO_ROUTE_ID;
@@ -216,7 +280,8 @@ impl Session {
         let dem_offset = dem.as_ref().map_or(0.0, |d| align_dem_with(&mut route, d, &structures));
         let _ = app.emit("ride:loading", "Building the world…");
 
-        let pb: Option<PersonalBest> = store.get(&format!("pb-{route_id}"));
+        // Bests are kept per direction (`ride_key`): a route ridden reversed is a different ride.
+        let pb: Option<PersonalBest> = store.get(&format!("pb-{ride_key}"));
         let route = Arc::new(route);
         let real_terrain = dem.is_some();
         // A built-in track: the velodrome round it takes the place of what the map has there.
@@ -241,6 +306,8 @@ impl Session {
             None => World::with_map(route.clone(), dem, dem_offset, map.scenery.as_ref(), &map.footprints).with_roadside(req.course),
         };
         // Automated check only: VP_SMOKE_SURFACE=<0–4> lays the whole route in one surface.
+        // Everything below gated on VP_SMOKE is for the smoke harness (docs/developers/building-and-testing.md)
+        // and prints to stderr so a run's log says what the world contains where.
         if let Some(s) = std::env::var("VP_SMOKE_SURFACE")
             .ok()
             .filter(|_| std::env::var_os("VP_SMOKE").is_some())
@@ -318,12 +385,15 @@ impl Session {
                 record: None,
             })
             .collect();
-        segments.extend(library::route_segments(store, route_id));
+        // Segments and ghosts are measured along the route as drawn, so they only count going that way.
+        if forward {
+            segments.extend(library::route_segments(store, route_id));
+        }
         let workout = match &req.workout_id {
             Some(id) => Some(library::load_workout(store, id).ok_or("That workout is no longer in your library.")?),
             None => None,
         };
-        let ghosts = library::load_ghosts(store, route_id, &req.ghost_ids);
+        let ghosts = if forward { library::load_ghosts(store, route_id, &req.ghost_ids) } else { Vec::new() };
         let imported_ghosts = ghosts.iter().map(|g| g.id.clone()).collect();
         let options = RideOptions { workout: workout.clone(), ghosts, segments: segments.clone(), segment_bests: pb.as_ref().map(|p| p.segments.clone()).unwrap_or_default(), laps: req.laps };
         let mut engine = RideEngine::with_options(route.clone(), &settings, pb.clone(), options);
@@ -370,6 +440,25 @@ impl Session {
                 eprintln!("Landmark at {:.0} m ({}): {} {} {}", m.distance, if m.side > 0.0 { "+" } else { "-" }, m.kind, m.name, m.detail);
             }
         }
+        Ok(Prepared { route, world, engine, settings, init, imported_ghosts, ride_key })
+    }
+
+    /// Starts riding: `resume` carries on a ride from its checkpoint.
+    pub async fn start(
+        app: &AppHandle,
+        store: &Store,
+        http: &reqwest::Client,
+        devices: Arc<Devices>,
+        demo: Arc<DemoRider>,
+        req: &RideRequest,
+        resume: Option<RideProgress>,
+    ) -> Result<(Arc<Session>, RideInit), String> {
+        let Prepared { route, world, mut engine, settings, init, imported_ghosts, ride_key } = Self::prepare(app, store, http, req).await?;
+        let route_id = req.route_id.as_str();
+        if let Some(progress) = resume {
+            engine.resume(progress);
+            crate::diag::event("ride", format!("carried on from a checkpoint: {:.0} m and {:.0} s ridden", engine.ridden, engine.elapsed));
+        }
         let group = req.group_room.as_ref().filter(|r| !r.trim().is_empty()).map(|room| GroupLink::join(app.clone(), &settings.group.relay_url, room.trim(), &settings.rider.name, route_id, store));
         crate::diag::event(
             "ride",
@@ -403,10 +492,12 @@ impl Session {
                 devices.snapshot().devices.iter().map(|d| format!("{}({:?},{:?},control={})", d.id, d.kind, d.status, d.controllable)).collect::<Vec<_>>().join(" ")
             ),
         );
+        // Sent once, before the first simulation command, so a trainer that simulates the road
+        // itself (FE-C) uses the rider's real mass from the start.
         devices.command_trainer(TrainerCommand::UserConfig { rider_kg: settings.rider.weight_kg, bike_kg: settings.rider.bike_kg });
 
         let session = Arc::new(Session {
-            route_id: route_id.to_string(),
+            route_id: ride_key,
             world,
             engine: Arc::new(Mutex::new(engine)),
             settings: Arc::new(Mutex::new(settings)),
@@ -414,6 +505,7 @@ impl Session {
             group,
             imported_ghosts,
             thread: Mutex::new(None),
+            checkpointer: Mutex::new(None),
         });
         let thread = std::thread::spawn({
             let (engine, settings, stop, app, group) = (session.engine.clone(), session.settings.clone(), session.stop.clone(), app.clone(), session.group.clone());
@@ -421,6 +513,10 @@ impl Session {
             move || run(engine, settings, stop, app, devices, demo, group, smart)
         });
         *session.thread.lock().unwrap() = Some(thread);
+        if checkpoint::enabled() {
+            let saver = checkpoint::spawn(store.dir().to_path_buf(), req.clone(), session.engine.clone(), session.stop.clone());
+            *session.checkpointer.lock().unwrap() = Some(saver);
+        }
         Ok((session, init))
     }
 
@@ -442,6 +538,7 @@ impl Session {
     /// Makes the workout harder or easier, in steps of 5%.
     pub fn nudge_intensity(&self, delta: f64) {
         let mut engine = self.engine.lock().unwrap();
+        // Judgement call: half to one and a half times the plan covers any sensible adjustment.
         engine.intensity = (engine.intensity + delta).clamp(0.5, 1.5);
     }
 
@@ -471,10 +568,19 @@ impl Session {
         obc::Context { virtual_gears, erg }
     }
 
+    /// Marks a lap without ending the ride.
+    pub fn lap(&self) {
+        let mut engine = self.engine.lock().unwrap();
+        if engine.lap() {
+            crate::diag::raw("ride", format!("lap {} marked", engine.laps_finished()));
+        }
+    }
+
     /// Skips to the next workout step.
     pub fn skip_step(&self) {
         let mut engine = self.engine.lock().unwrap();
         if let Some(pos) = engine.workout_pos() {
+            // Just past the step's end, so the clock lands inside the next step, not on the boundary.
             engine.workout_time += pos.step_left_s + 0.01;
         }
     }
@@ -488,6 +594,9 @@ impl Session {
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
+        if let Some(thread) = self.checkpointer.lock().unwrap().take() {
+            let _ = thread.join();
+        }
     }
 
     /// Ends the ride: writes the FIT file and updates bests, profile and history.
@@ -495,124 +604,141 @@ impl Session {
     pub fn finish(&self, store: &Store) -> Result<Option<RideSummary>, String> {
         self.halt();
         let engine = self.engine.lock().unwrap();
-        if engine.samples.len() < MIN_SAMPLES {
-            return Ok(None);
-        }
         let settings = self.settings.lock().unwrap().clone();
-        let session = engine.session(now_ms(), Local::now().offset().fix().local_minus_utc() as i64);
-
-        let stamp = Local.timestamp_millis_opt(session.start_time as i64).single().unwrap_or_else(Local::now).format("%Y-%m-%d-%H%M");
-        let slug: String = engine.route.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let slug: String = slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect();
-        let file_name = format!("velopopuli-{stamp}-{}.fit", if slug.is_empty() { "ride" } else { &slug });
-        let path = store.save_activity(&file_name, &encode_fit(&engine.samples, &session), &settings.export_dir)?;
-
-        let completed = engine.finished;
-        let prev = engine.pb.clone().unwrap_or_default();
-        let had_time = prev.time_s > 0.0;
-        let is_pb = engine.counts_for_route_best() && (!had_time || engine.elapsed < prev.time_s);
-        let mut climbs = prev.climbs.clone();
-        for (i, t) in &engine.climb_times {
-            let best = climbs.entry(*i).or_insert(*t);
-            *best = best.min(*t);
-        }
-        let mut segment_bests = prev.segments.clone();
-        let mut segment_prs = Vec::new();
-        for (id, best) in &engine.new_segment_bests {
-            segment_bests.insert(id.clone(), best.clone());
-            if let Some(seg) = engine.segments.iter().find(|s| &s.id == id && s.source == SegmentSource::Remote) {
-                segment_prs.push(seg.name.clone());
-            }
-        }
-        let pb = if is_pb {
-            PersonalBest { time_s: engine.elapsed, trace: engine.trace.iter().map(|d| (d * 10.0).round() / 10.0).collect(), climbs, segments: segment_bests }
-        } else {
-            PersonalBest { climbs, segments: segment_bests, ..prev }
-        };
-        store.set(&format!("pb-{}", self.route_id), &pb)?;
-        if is_pb {
-            let mut bests: BTreeMap<String, f64> = store.get("bests").unwrap_or_default();
-            bests.insert(self.route_id.clone(), engine.elapsed);
-            store.set("bests", &bests)?;
-        }
-
-        let rides: Vec<RideSummary> = store.get("rides").unwrap_or_default();
-        let today = local_day(session.start_time);
-        let mut days: Vec<i64> = rides.iter().map(|r| local_day(r.started_at)).collect();
-        days.push(today);
-        let mut routes: Vec<&str> = rides.iter().map(|r| r.route_id.as_str()).chain([self.route_id.as_str()]).collect();
-        routes.sort_unstable();
-        routes.dedup();
-        let goal_before = library::goal_progress(&settings.goal, &rides, 0.0);
-        let goal_after = library::goal_progress(&settings.goal, &rides, engine.ridden);
-        let ramp_test = engine.workout.as_ref().is_some_and(|w| w.id == "builtin-ramp-test");
-        let workout_done = engine.workout.is_some() && engine.workout_pos().is_none();
-        let curve = power_curve(&engine.samples.iter().map(|s| s.power).collect::<Vec<_>>());
-        let ftp_estimate = estimate_ftp(&curve, ramp_test).filter(|e| e.watts > settings.rider.ftp + 2.0 || (ramp_test && workout_done));
-        let hour = {
-            use chrono::Timelike;
-            Local.timestamp_millis_opt(session.start_time as i64).single().map_or(12, |t| t.hour())
-        };
-        let beat_other_ghost = completed && engine.rivals.iter().any(|r| r.kind == RivalKind::Ghost && self.imported_ghosts.contains(&r.id) && r.distance < engine.route.total);
-        let facts = RideFacts {
-            distance_m: engine.ridden,
-            ascent_m: engine.ascent,
-            duration_s: engine.elapsed,
-            completed,
-            beat_pb: is_pb && had_time,
-            np: engine.np(),
-            ftp: settings.rider.ftp,
-            climb_categories: engine.climb_times.keys().map(|i| engine.route.climbs[*i].category.clone()).collect(),
-            workout_done,
-            ramp_test,
-            beat_other_ghost,
-            segment_prs: segment_prs.len(),
-            group: self.group.is_some(),
-            night: !(5..21).contains(&hour),
-            week_streak: streaks(&days, today).weeks,
-            routes_ridden: routes.len(),
-            goal_reached: goal_before < 1.0 && goal_after >= 1.0,
-        };
-        let mut profile: Profile = store.get("profile").unwrap_or_default();
-        let (xp, new_badges) = apply_ride(&mut profile, &facts);
-        store.set("profile", &profile)?;
-
-        let summary = RideSummary {
-            id: session.start_time.to_string(),
-            route_id: self.route_id.clone(),
-            route_name: engine.route.name.clone(),
-            started_at: session.start_time,
-            duration_s: engine.elapsed,
-            distance_m: engine.ridden,
-            ascent_m: engine.ascent,
-            avg_power: session.avg_power,
-            max_power: session.max_power,
-            np: session.np,
-            avg_hr: session.avg_hr,
-            max_hr: session.max_hr,
-            avg_cadence: session.avg_cadence,
-            avg_speed: if engine.elapsed > 0.0 { engine.ridden / engine.elapsed } else { 0.0 },
-            kj: session.kj,
-            tss: engine.tss(),
-            completed,
-            is_pb,
-            xp,
-            new_badges,
-            file_path: path.to_string_lossy().into_owned(),
-            uploads: Default::default(),
-            strava_activity_id: None,
-            curve,
-            workout: engine.workout.as_ref().map(|w| w.name.clone()),
-            ftp_estimate,
-            segment_prs,
-            group: self.group.is_some(),
-        };
-        let mut rides = rides;
-        rides.insert(0, summary.clone());
-        rides.truncate(1000);
-        store.set("rides", &rides)?;
-        Ok(Some(summary))
+        let summary = save_ride(store, &engine, &settings, &self.route_id, self.group.is_some(), &self.imported_ghosts)?;
+        // Saved (or too short to keep), so there's nothing left to carry on.
+        checkpoint::clear(store);
+        Ok(summary)
     }
+}
+
+/// Ends a ride: writes the FIT file and updates bests, profile and history.
+/// Returns `None` (and saves nothing) for rides too short to keep.
+pub fn save_ride(store: &Store, engine: &RideEngine, settings: &Settings, route_id: &str, group: bool, imported_ghosts: &[String]) -> Result<Option<RideSummary>, String> {
+    if engine.samples.len() < MIN_SAMPLES {
+        return Ok(None);
+    }
+    let session = engine.session(now_ms(), Local::now().offset().fix().local_minus_utc() as i64);
+
+    let stamp = Local.timestamp_millis_opt(session.start_time as i64).single().unwrap_or_else(Local::now).format("%Y-%m-%d-%H%M");
+    let slug: String = engine.route.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let slug: String = slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect();
+    let file_name = format!("velopopuli-{stamp}-{}.fit", if slug.is_empty() { "ride" } else { &slug });
+    let path = store.save_activity(&file_name, &encode_fit(&engine.samples, &session), &settings.export_dir)?;
+
+    let completed = engine.finished;
+    let prev = engine.pb.clone().unwrap_or_default();
+    let had_time = prev.time_s > 0.0;
+    // Only a whole ride of the route, ridden the way bests are kept, can set the route's best.
+    let is_pb = engine.counts_for_route_best() && (!had_time || engine.elapsed < prev.time_s);
+    let mut climbs = prev.climbs.clone();
+    for (i, t) in &engine.climb_times {
+        let best = climbs.entry(*i).or_insert(*t);
+        *best = best.min(*t);
+    }
+    let mut segment_bests = prev.segments.clone();
+    let mut segment_prs = Vec::new();
+    for (id, best) in &engine.new_segment_bests {
+        segment_bests.insert(id.clone(), best.clone());
+        if let Some(seg) = engine.segments.iter().find(|s| &s.id == id && s.source == SegmentSource::Remote) {
+            segment_prs.push(seg.name.clone());
+        }
+    }
+    let pb = if is_pb {
+        // The trace (distance each second) becomes the "best self" ghost. Rounded to 10 cm, which
+        // is plenty for a ghost and keeps the stored JSON short.
+        PersonalBest { time_s: engine.elapsed, trace: engine.trace.iter().map(|d| (d * 10.0).round() / 10.0).collect(), climbs, segments: segment_bests }
+    } else {
+        PersonalBest { climbs, segments: segment_bests, ..prev }
+    };
+    store.set(&format!("pb-{route_id}"), &pb)?;
+    if is_pb {
+        let mut bests: BTreeMap<String, f64> = store.get("bests").unwrap_or_default();
+        bests.insert(route_id.to_string(), engine.elapsed);
+        store.set("bests", &bests)?;
+    }
+
+    let rides: Vec<RideSummary> = store.get("rides").unwrap_or_default();
+    let today = local_day(session.start_time);
+    let mut days: Vec<i64> = rides.iter().map(|r| local_day(r.started_at)).collect();
+    days.push(today);
+    let mut routes: Vec<&str> = rides.iter().map(|r| r.route_id.as_str()).chain([route_id]).collect();
+    routes.sort_unstable();
+    routes.dedup();
+    let goal_before = library::goal_progress(&settings.goal, &rides, 0.0);
+    let goal_after = library::goal_progress(&settings.goal, &rides, engine.ridden);
+    let ramp_test = engine.workout.as_ref().is_some_and(|w| w.id == "builtin-ramp-test");
+    let workout_done = engine.workout.is_some() && engine.workout_pos().is_none();
+    let curve = power_curve(&engine.samples.iter().map(|s| s.power).collect::<Vec<_>>());
+    // Only suggest a new FTP when it is higher than the current one by more than rounding
+    // (2 W, a judgement call), or after a finished ramp test, whose result stands either way.
+    let ftp_estimate = estimate_ftp(&curve, ramp_test).filter(|e| e.watts > settings.rider.ftp + 2.0 || (ramp_test && workout_done));
+    let hour = {
+        use chrono::Timelike;
+        Local.timestamp_millis_opt(session.start_time as i64).single().map_or(12, |t| t.hour())
+    };
+    let beat_other_ghost = completed && engine.rivals.iter().any(|r| r.kind == RivalKind::Ghost && imported_ghosts.contains(&r.id) && r.distance < engine.route.total);
+    let facts = RideFacts {
+        distance_m: engine.ridden,
+        ascent_m: engine.ascent,
+        duration_s: engine.elapsed,
+        completed,
+        beat_pb: is_pb && had_time,
+        np: engine.np(),
+        ftp: settings.rider.ftp,
+        climb_categories: engine.climb_times.keys().filter_map(|i| engine.route.climbs.get(*i)).map(|c| c.category.clone()).collect(),
+        workout_done,
+        ramp_test,
+        beat_other_ghost,
+        segment_prs: segment_prs.len(),
+        group,
+        // For the night-rider badge: starting between 9 pm and 5 am (a judgement call).
+        night: !(5..21).contains(&hour),
+        week_streak: streaks(&days, today).weeks,
+        routes_ridden: routes.len(),
+        goal_reached: goal_before < 1.0 && goal_after >= 1.0,
+    };
+    let mut profile: Profile = store.get("profile").unwrap_or_default();
+    let (xp, new_badges) = apply_ride(&mut profile, &facts);
+    store.set("profile", &profile)?;
+
+    let summary = RideSummary {
+        id: session.start_time.to_string(),
+        route_id: route_id.to_string(),
+        route_name: engine.route.name.clone(),
+        started_at: session.start_time,
+        duration_s: engine.elapsed,
+        distance_m: engine.ridden,
+        ascent_m: engine.ascent,
+        avg_power: session.avg_power,
+        max_power: session.max_power,
+        np: session.np,
+        avg_hr: session.avg_hr,
+        max_hr: session.max_hr,
+        avg_cadence: session.avg_cadence,
+        avg_speed: if engine.elapsed > 0.0 { engine.ridden / engine.elapsed } else { 0.0 },
+        kj: session.kj,
+        tss: engine.tss(),
+        completed,
+        is_pb,
+        xp,
+        new_badges,
+        file_path: path.to_string_lossy().into_owned(),
+        uploads: Default::default(),
+        strava_activity_id: None,
+        curve,
+        workout: engine.workout.as_ref().map(|w| w.name.clone()),
+        ftp_estimate,
+        segment_prs,
+        group,
+    };
+    let mut rides = rides;
+    rides.insert(0, summary.clone());
+    // The whole history is one store entry, rewritten after every ride. Judgement call: 1000
+    // rides is years of riding while keeping the entry a manageable size. The FIT files are kept.
+    rides.truncate(1000);
+    store.set("rides", &rides)?;
+    Ok(Some(summary))
 }
 
 impl Drop for Session {
@@ -635,10 +761,12 @@ fn run(
 ) {
     let mut last = Instant::now();
     let mut emitted = last;
+    // Set in the past so the first trainer command and group update go out on the first tick.
     let mut commanded = last - Duration::from_secs(2);
     // A finished climb's result is shown for a few seconds.
     let mut result_shown: Option<(usize, Instant)> = None;
     let mut segment_shown: Option<(String, Instant)> = None;
+    let mut lap_shown: Option<(usize, Instant)> = None;
     let mut shared = last - Duration::from_secs(2);
 
     while !stop.load(Ordering::SeqCst) {
@@ -653,12 +781,24 @@ fn run(
         let tel = devices.telemetry(trainer.virtual_power);
 
         let mut engine = engine.lock().unwrap();
+        engine.freewheel = trainer.freewheel;
+        let was_freewheeling = engine.freewheeling;
         engine.tick(dt, RideInput { power: tel.power, cadence: tel.cadence, hr: tel.hr }, now_ms());
+        // The resistance eases off as soon as the rider stops pedalling, and comes back in steps.
+        let share = engine.resistance_share();
+        let easing = engine.freewheeling != was_freewheeling || (engine.moving && share > 0.0 && share < 1.0);
 
-        // Once a second, and straight away (but no more than four times a second) after a shift.
-        if now - commanded >= Duration::from_secs(1) || (engine.gear_shifted && now - commanded >= Duration::from_millis(250)) {
+        // Once a second, and straight away (but no more than four times a second) after a shift
+        // or while freewheeling starts and ends.
+        // Once a second is a judgement call from the first version. The 4/s cap is from #2:
+        // shifts are sent at once, rate-limited so a burst of presses doesn't flood the trainer.
+        // #140 uses the same rate while resistance comes back after freewheeling.
+        if now - commanded >= Duration::from_secs(1) || ((engine.gear_shifted || easing) && now - commanded >= Duration::from_millis(250)) {
             commanded = now;
             engine.gear_shifted = false;
+            // A workout holds its targets in ERG only if the rider chose that; otherwise it is ridden
+            // on the road, as a guide. Paused, the trainer isn't held at a target.
+            // During a workout the plain ERG setting doesn't apply: the workout decides.
             let workout_target = engine.workout_target().filter(|_| trainer.workout_erg && !engine.user_paused);
             let cmd = match (workout_target, trainer.mode) {
                 (Some(w), _) => TrainerCommand::TargetPower(w),
@@ -673,6 +813,8 @@ fn run(
                     let list = gearing::gears(&gear_set);
                     let grade =
                         if list.is_empty() { grade } else { gearing::effective_grade(&gear_set, &list, engine.gear.min(list.len() - 1), engine.speed, &gearing::Load { grade, crr, cw, mass }) };
+                    // Freewheeling: the flywheel spins down freely, as the cranks would outdoors.
+                    let grade = freewheel_grade(grade, engine.resistance_share());
                     TrainerCommand::Simulation { grade, crr, cw }
                 }
             };
@@ -695,7 +837,7 @@ fn run(
             crate::diag::event(
                 "ride",
                 format!(
-                    "t={:.0} power={} cad={} spd={:.1} dist={:.0} grade={:.1} surface={}{} has_power={} cmd={} gear={gear_note} devices={}",
+                    "t={:.0} power={} cad={} spd={:.1} dist={:.0} grade={:.1} surface={}{}{} has_power={} cmd={} gear={gear_note} devices={}",
                     engine.elapsed,
                     if tel.has_power { format!("{:.0}", tel.power) } else { "-".into() },
                     f(tel.cadence),
@@ -704,6 +846,7 @@ fn run(
                     engine.pos.grade * 100.0,
                     engine.surface().name(),
                     engine.trail().map(|t| format!(" trail={}", t.name())).unwrap_or_default(),
+                    if engine.freewheeling { " freewheeling" } else { "" },
                     tel.has_power,
                     match cmd {
                         TrainerCommand::Simulation { grade, .. } => format!("sim:{:.1}%", grade * 100.0),
@@ -718,6 +861,8 @@ fn run(
             }
         }
         if let Some(g) = &group {
+            // Twice a second, a judgement call: often enough to see the others move, little
+            // enough to keep the relay's traffic small. Their positions aren't moved between updates.
             if now - shared >= Duration::from_millis(500) {
                 shared = now;
                 g.send(engine.distance, engine.speed, tel.power);
@@ -737,6 +882,8 @@ fn run(
                     result_shown = Some((r.index, now));
                 }
             }
+            // How long the result banners stay up: judgement calls, long enough to read at effort
+            // (9 s for a climb or segment, 6 s for a lap, #133).
             let show_result = result_shown.is_some_and(|(_, at)| now - at < Duration::from_secs(9));
             if let Some(r) = &engine.last_segment_result {
                 if segment_shown.as_ref().is_none_or(|(id, _)| id != &r.id) {
@@ -744,6 +891,12 @@ fn run(
                 }
             }
             let show_segment = segment_shown.as_ref().is_some_and(|(_, at)| now - *at < Duration::from_secs(9));
+            if let Some(l) = &engine.last_lap {
+                if lap_shown.is_none_or(|(n, _)| n != l.number) {
+                    lap_shown = Some((l.number, now));
+                }
+            }
+            let show_lap = lap_shown.is_some_and(|(_, at)| now - at < Duration::from_secs(6));
             let workout_pos = engine.workout_pos();
             let (gear_set, gear_list) = {
                 let s = settings.lock().unwrap();
@@ -755,15 +908,17 @@ fn run(
             });
             // With virtual gears and no cadence sensor, the gear and speed say what the cadence is.
             let (cadence, cadence_estimated) = match (tel.cadence, &gear) {
-                (None, Some(g)) if engine.moving => (Some(gearing::cadence(engine.speed, gear_list[g.index].ratio, gear_set.wheel_mm)), true),
+                (None, Some(g)) if engine.moving && !engine.freewheeling => (Some(gearing::cadence(engine.speed, gear_list[g.index].ratio, gear_set.wheel_mm)), true),
                 (c, _) => (c, false),
             };
             let state = RideState {
                 distance: engine.distance,
                 lap: engine.lap,
+                lap_result: engine.last_lap.as_ref().filter(|_| show_lap),
                 ridden: engine.ridden,
                 speed: engine.speed,
-                power: tel.power,
+                // What the ride counts: nothing while freewheeling, whatever the trainer says.
+                power: if engine.freewheeling { 0.0 } else { tel.power },
                 hr: tel.hr,
                 cadence,
                 cadence_estimated,
@@ -775,6 +930,7 @@ fn run(
                 ele: engine.pos.ele,
                 ascent: engine.ascent,
                 moving: engine.moving,
+                freewheeling: engine.freewheeling,
                 paused: engine.user_paused,
                 finished: engine.finished,
                 has_power: tel.has_power,
@@ -806,6 +962,8 @@ fn run(
         crate::diag::event("ride", format!("end distance_m={:.0} elapsed_s={:.0}", e.ridden, e.elapsed));
     }
     // Leave the trainer on a flat road rather than stuck on the last gradient.
+    // 0.004 and 0.2 are the default rolling resistance and roughly the default CdA's wind
+    // coefficient at sea level, so the trainer feels like an ordinary flat road.
     devices.command_trainer(TrainerCommand::Simulation { grade: 0.0, crr: 0.004, cw: 0.2 });
     if let Some(smart) = smart {
         smart.stop();

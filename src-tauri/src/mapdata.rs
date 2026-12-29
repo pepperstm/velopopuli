@@ -42,6 +42,9 @@ const SURFACE_SPACING_M: f64 = 25.0;
 const STRETCH_M: f64 = 20_000.0;
 /// How long a ride start may wait on each source before giving up on it.
 const OVERPASS_FIRST_ANSWER: Duration = Duration::from_secs(12);
+// The radii, budgets and caps here are judgement calls: enough map for the view, without a
+// ride start waiting long on public servers that are often slow or down (only some Overpass
+// mirrors answer reliably), or a big city's buildings outgrowing what the renderers can draw.
 const OVERPASS_BUDGET: Duration = Duration::from_secs(45);
 const TILE_BUDGET: Duration = Duration::from_secs(40);
 const MAX_TILES: usize = 500;
@@ -50,6 +53,8 @@ const MAX_BUILDINGS: usize = 80_000;
 /// data is retried sooner, in the hope of getting the detailed version next time.
 const MAX_AGE_MS: u64 = 180 * 86_400_000;
 const MAX_AGE_OUTLINES_MS: u64 = 14 * 86_400_000;
+/// Versions of the cached buildings and scenery. Bump one whenever what it caches changes shape,
+/// or old caches will be read wrongly (HANDOFF.md, "Caches have versions").
 const FORMAT: u32 = 2;
 const SCENERY_FORMAT: u32 = 5;
 

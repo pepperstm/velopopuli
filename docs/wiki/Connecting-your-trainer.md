@@ -29,13 +29,12 @@ You only pair a Bluetooth device once. Next time you open the app, it looks for 
 | Device | What you get |
 |---|---|
 | Smart trainers made since about 2018 (Wahoo, Elite, Saris, Zwift, JetBlack and most others) | Gradient and ERG control |
+| Wahoo trainers without the standard connection (KICKR SNAP, older KICKRs) | Gradient and ERG control, through Wahoo's own connection. |
 | Tacx smart trainers (Neo, Flux, Vortex, Bushido, Genius…) | Gradient and ERG control, through Tacx's own connection if the trainer needs it |
 | Power meters | Power, and cadence if it sends it |
 | Heart-rate straps, and watches that broadcast heart rate | Heart rate |
 | Speed and cadence sensors | Speed and cadence |
 | Handlebar controllers (OpenBikeControl) | Shifting, ERG and workout controls: see [Virtual gears](Virtual-gears#controllers) |
-
-Not supported yet: older Wahoo KICKRs that only use Wahoo's own connection. Connect those over ANT+ instead.
 
 - **macOS** asks for Bluetooth permission on the first search.
 - **Linux** needs Bluetooth (BlueZ) running. If a sensor shows up but won't connect, update to 0.3.10 or later, which pauses the search while it connects.
@@ -57,6 +56,9 @@ When more than one device reports the same thing, the most direct measurement wi
 ## It won't connect, or keeps dropping out
 
 1. Close every other app that could be connected to the trainer (see above), then remove and re-add it under Devices.
+   If the trainer stops answering or turns down a request while it connects (common just after quitting and reopening the app, while it still holds on to the old connection), the app disconnects and tries again by itself. If it still won't, turn the trainer off and on. *New in 0.4.0: before, the app gave up.*
+
+   If the Devices page says the trainer "connected, but its trainer controls came back empty", another app (often a controller bridge) is holding on to it. Close that app and the trainer connects properly next time. *New in 0.4.0: before, the trainer could connect as a heart-rate sensor instead, with no resistance control.*
 2. Try the other connection: ANT+ if Bluetooth misbehaves, or the other way round.
 3. Ride for a few minutes until it goes wrong, then press **Report a problem… → Report on GitHub…** on the ride summary. The report shows every connection, drop-out and message the trainer sent, which is usually enough to fix it. See [[Reporting problems]].
 
@@ -66,5 +68,9 @@ Real-world testing has only just begun. Please add your trainer to an issue (wor
 
 | Trainer or sensor | Connection | Result |
 |---|---|---|
+| Wahoo KICKR CORE 2 | Bluetooth, Linux (CachyOS) | Works: an hour of ERG ([#142](https://github.com/pepperstm/velopopuli/issues/142)) |
+| Elite Direto X | Bluetooth, macOS 11 (Intel) | Connects with sim resistance; sometimes stopped answering while connecting, now retried ([#138](https://github.com/pepperstm/velopopuli/issues/138)) |
+| Wahoo KICKR CORE | Bluetooth, Windows 11 | Works: sim resistance, virtual gears and Strava upload ([#127](https://github.com/pepperstm/velopopuli/issues/127)) |
+| Wahoo KICKR SNAP (firmware 2.3.63) | Bluetooth, Windows 11 | Connects as a trainer and accepts gradient and ERG commands, through Wahoo's own connection |
 | Tacx Vortex Smart (T2180) | Bluetooth | First test: dropped out and showed no power; being investigated with diagnostics |
 | XOSS speed sensor | Bluetooth, Linux | Works from 0.3.10. Earlier versions couldn't connect while still searching ([#70](https://github.com/pepperstm/velopopuli/issues/70)) |

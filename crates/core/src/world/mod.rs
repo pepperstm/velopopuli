@@ -1,6 +1,18 @@
 //! Landscape generation. The UI only uploads these buffers to the GPU; all the
 //! geometry — road ribbon, terrain chunks, the distant sheet — is computed here,
 //! off the render thread.
+//!
+//! **How to read the numbers in this folder.** Sizes, colours, offsets and densities of things
+//! drawn (a parapet's height, a hedge bank's width, a tree's shade) were chosen by eye, looking
+//! at the result with the smoke harness (`VP_SMOKE_WINDOW=1`, `VP_SMOKE_AT`, `VP_SMOKE_CAM`).
+//! They are judgement calls and safe to tune, so they aren't each marked. Comments do mark
+//! the numbers that are something else: a value fixed by a file format or a data source's
+//! schema, one that came from a report or issue, one that changes what the rider feels (fords,
+//! berms, surfaces), and one that sets how much is drawn, and so the frame rate.
+//!
+//! The per-chunk costs have only been measured on Apple silicon (about 0.6 M triangles a frame
+//! on a wooded climb, HANDOFF.md). Raise a density or a view distance only after checking a
+//! weaker GPU.
 
 mod barriers;
 mod berms;
@@ -55,6 +67,9 @@ use crate::types::Course;
 use height::{fbm, hash2, smoothstep, BLEND};
 
 /// Side of a square terrain chunk in metres, and cells along each side.
+/// These and the rest of [`LAYOUT`] go to both renderers (the page in `RideInit`, the native
+/// renderer by import), so changing one here changes both. Judgement calls: 10 m cells, and
+/// chunks small enough that building one never holds up a frame.
 pub const CHUNK: f64 = 240.0;
 pub const CELLS: usize = 24;
 /// The distant sheet: cells per side and cell size in metres.
@@ -62,10 +77,13 @@ pub const FAR_CELLS: usize = 96;
 pub const FAR_CELL: f64 = 150.0;
 /// The far sheet is at full height from here outward; chunks always reach beyond this.
 const FAR_INNER: f64 = 1050.0;
+/// Chunks drawn either side of the rider's: 6 × 240 m, so detailed terrain reaches about 1.4 km,
+/// past `FAR_INNER` where the distant sheet takes over. A judgement call between view and cost.
 pub const VIEW_CHUNKS: i32 = 6;
 pub const ROAD_WIDTH: f64 = 6.5;
 pub const ROAD_LIFT: f64 = 0.07;
-/// Spots tried per chunk for trees outside mapped forest (woods where there is no map; a
+/// Spots tried per chunk for trees outside mapped forest. Sets the frame rate as much as anything
+/// here (see the module note on cost). (woods where there is no map; a
 /// quarter of them as trees in fields and hedges where there is).
 const TREES_PER_CHUNK: i32 = 180;
 /// A mapped forest is planted on a lattice of 5 m squares (four to a terrain cell); this

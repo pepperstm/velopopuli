@@ -18,7 +18,7 @@ Free and open source ([GPLv3](LICENSE)) for **Windows, macOS and Linux**. Writte
 - **Closed race or road ride.** Choose when you set up a ride: a closed race, as above, or a road ride, where the crowd barriers and netting go and kerbs and pavements line the road where it is built up. More of the real road is planned for road rides (see [Riding a real road](#riding-a-real-road-not-a-closed-course)).
 - **Tropical routes.** In the lowland tropics (within about 23.5° of the equator and below about 1,200 m) a route looks like the place it is in rather than a European lane: palms, fan palms and rain trees instead of spruce and birch; down a town's divided roads, a median planted with palms and lit by double-arm street lamps; concrete median barriers on divided roads out of town; single lamps along town streets; and cream walls along housing estates. What kind of road each stretch is comes from the map. Anywhere in the Americas, the centre lines are yellow. Routes outside the tropics and the Americas are unchanged.
 - **Mountain-bike trails.** Where the route follows an unpaved path, a bridleway, a walking trail or a trail graded for mountain bikes (OpenStreetMap's `mtb:scale`, S0–S6, or estimated from the hiking grade), you ride a narrow earth singletrack with no barriers, the HUD shows the grade, and the harder the grade the heavier it rolls, on screen and on the trainer.
-- **Find a route in the app.** Search for a place, click waypoints on the map and get a route with real elevation (BRouter), in six styles from road bike to gravel and mountain bike, a different one for each section if you like. Drag the route to change it, or let the app **make a loop** of the distance you want. See what it's made of before you ride: surfaces, main roads and lanes, the climbs, and how long it'll take. Or pick one of eight famous climbs (Alpe d'Huez, Mont Ventoux, Stelvio, Galibier, Tourmalet, Mortirolo, Zoncolan, Box Hill). Pick from the **signposted road routes** (OpenStreetMap cycle routes, local to national) or **waymarked MTB routes** mapped in the area on screen, or, with Strava connected, from **your Strava routes**. With Dreeve connected, any ride you've done can be imported as a route.
+- **Find a route in the app.** Search for a place, click waypoints on the map and get a route with real elevation (BRouter), in six styles from road bike to gravel and mountain bike, a different one for each section if you like. Drag the route to change it, or let the app **make a loop** of the distance you want. See what it's made of before you ride: surfaces, main roads and lanes, the climbs, and how long it'll take. Ride any route reversed, or out and back. Or pick one of eight famous climbs (Alpe d'Huez, Mont Ventoux, Stelvio, Galibier, Tourmalet, Mortirolo, Zoncolan, Box Hill). Pick from the **signposted road routes** (OpenStreetMap cycle routes, local to national) or **waymarked MTB routes** mapped in the area on screen, or, with Strava connected, from **your Strava routes**. With Dreeve connected, any ride you've done can be imported as a route.
 - **Smart trainer control.** Gradient simulation or ERG mode, over Bluetooth FTMS, Tacx FE-C-over-Bluetooth, or ANT+ FE-C. The gradient "feel" scales the real slope, softens descents and caps the steepest pitch (so a 15% ramp is rideable on any trainer). Shift your bike's own gears as normal, or set up **virtual gears** (your own chainrings and cassette, or a preset) and shift with keys, a Bluetooth remote, a handlebar controller or on-screen buttons.
 - **Structured workouts on any route.** Import Zwift `.zwo`, `.erg` or `.mrc` files, or use the built-in sessions (endurance, sweet spot, threshold, VO₂max, over-unders, sprints and an FTP ramp test). The trainer holds each target in ERG while the route scrolls by; adjust the intensity or skip a step mid-ride.
 - **Fitness tracking.** Power curve (5 s to 1 h), an FTP estimate you can apply in one click, power zones on the HUD, and a training-load chart of fitness, fatigue and form.
@@ -28,7 +28,7 @@ Free and open source ([GPLv3](LICENSE)) for **Windows, macOS and Linux**. Writte
 - **Group rides.** Ride a route together with friends: share a room code, everyone's rider appears in everyone's world. Goes through a tiny relay server anyone can run (`crates/relay`).
 - **Living world.** Village and town signs, summit boards named after the place at the top, and roadside cafés, fountains, bike shops and viewpoints from OpenStreetMap. Dawn, day, evening, dusk or night (with a lamp on the bike), and clear, cloudy, rain, fog or snow, or the weather at the real place right now. Optional street-level photos of the road from Mapillary (bring your own free token).
 - **Fan and lights.** A fan that speeds up with your speed, power or heart rate, and a light coloured by power zone, through Home Assistant, a Shelly or Tasmota plug, or any webhook.
-- **Recording and sharing.** Every ride is saved as a standard `.FIT` file (GPS, power, heart rate, cadence, laps, normalised power) and can be uploaded in one click or automatically: to Strava as a Virtual Ride, or to your own [Dreeve](https://github.com/dreeveapp/dreeve) server. Set a second folder under **Settings → Ride files** (iCloud Drive or Dropbox, say) and each ride is copied there too.
+- **Recording and sharing.** Every ride is saved as a standard `.FIT` file (GPS, power, heart rate, cadence, laps, normalised power) and can be uploaded in one click or automatically: to Strava as a Virtual Ride, to [Intervals.icu](https://intervals.icu), or to your own [Dreeve](https://github.com/dreeveapp/dreeve) server. The workouts planned on your Intervals.icu calendar can be added in one click. Set a second folder under **Settings → Ride files** (iCloud Drive or Dropbox, say) and each ride is copied there too. The ride is saved as you go, so if the app quits mid-ride, it offers to carry on or save it next time.
 - **Demo rider.** A simulated rider and trainer so you can try everything with no hardware.
 
 ### On the road
@@ -74,6 +74,7 @@ Be aware of what has and has not been proven:
 | Strava segments and ghosts from Strava | Matching is unit-tested; segments and ghost imports haven't yet been confirmed against the live API |
 | Signposted road routes | Listed from the live Overpass API (UK National Cycle Network and regional routes); clipping a long route to the area searched is unit-tested |
 | Remembered sensors | The saved list and the Devices notice checked with the smoke harness; reconnecting at launch not yet confirmed with real sensors |
+| Wahoo's own trainer control | Encoding and replies unit-tested. A KICKR SNAP (firmware 2.3.63) on Windows 11 connected as a trainer and accepted gradient and ERG commands. Older KICKRs not tried |
 | Linux Bluetooth connecting | A Linux user's sensor failed to connect while the app was scanning (#70); 0.3.10 stops the scan first, and the rider confirmed their XOSS speed sensor works with it |
 | Smooth bends and lean | Unit-tested (the heading turns smoothly through corners); checked by eye on Alpe d'Huez with the demo rider |
 | Street-level photos | Selection unit-tested and a bad token is reported correctly; not tried with a real Mapillary token |
@@ -88,6 +89,7 @@ Be aware of what has and has not been proven:
 | Forests, water, bridges, tunnels, overpasses | Verified against the live map tiles on the same three routes: a valley town with a river, a reservoir road with a 1 km tunnel, and a city crossed by motorway and railway viaducts. Checked from screenshots of the automated run, not from a long ride. |
 | Bluetooth and ANT+ with **real hardware** | **Testing has begun.** The first real trainer (a Tacx Vortex Smart over Bluetooth) connected but dropped out and showed no power; a diagnostics log and report were added to track it down. Expect to find bugs; please send a report (see *Reporting problems*) with your device model. |
 | Strava connect, upload and routes | Tested against the live API on macOS: connecting, uploading a ride as a Virtual Ride, and listing and saving the rider's routes |
+| Intervals.icu | Written to its published API and tested against a fake server (connecting, upload, the calendar, a workout as `.zwo`); **not yet tried with a real account** |
 | Dreeve | Tested by its contributor against a real Dreeve server (listing rides, tracks, upload); the https-only check confirmed in the app on macOS |
 | Closed race or road ride | The choice is unit-tested in `crates/core` (no crowd barriers on a road ride, pavements only where it is built up, in and out of the tropics) and checked in smoke captures with both renderers. Only the first pieces of a road ride are done (see the roadmap) |
 | Tropical roadside (trees, medians, lamps, barriers, walls, yellow paint) | Unit-tested in `crates/core/tests/tropics.rs` (stretch kinds, props, walls, paint, loops, tunnels, side streets, out-and-back roads) and checked by eye in smoke captures on one route in Ecuador (Samborondón, 28 km), with both renderers. Routes outside the tropics give the same output as before (checked on Sa Calobra) |
@@ -133,7 +135,7 @@ To inspect a recorded ride: `cargo run -p velopopuli-core --example fitinfo -- p
 
 ### Bluetooth
 
-**Devices → Add Bluetooth device…** finds nearby trainers, sensors and controllers. Supported: FTMS smart trainers (Wahoo, Elite, Saris, Zwift, JetBlack and most others made since ~2018), Tacx trainers using FE-C over Bluetooth, Cycling Power meters, heart-rate monitors, speed/cadence sensors, and [OpenBikeControl](https://openbikecontrol.org) handlebar controllers.
+**Devices → Add Bluetooth device…** finds nearby trainers, sensors and controllers. Supported: FTMS smart trainers (Wahoo, Elite, Saris, Zwift, JetBlack and most others made since ~2018), Tacx trainers using FE-C over Bluetooth, Wahoo trainers with only Wahoo's own control (KICKR SNAP, older KICKRs), Cycling Power meters, heart-rate monitors, speed/cadence sensors, and [OpenBikeControl](https://openbikecontrol.org) handlebar controllers.
 
 To pair a device:
 
@@ -147,7 +149,6 @@ If a device drops out (it goes to sleep, the trainer is switched off) it shows *
 
 - **macOS:** the first search asks for Bluetooth permission.
 - **Linux:** needs BlueZ running.
-- Not supported: older Wahoo KICKRs that only speak Wahoo's proprietary protocol (use ANT+ FE-C for those).
 
 ### Handlebar controllers (OpenBikeControl)
 
@@ -213,7 +214,7 @@ Your browser opens for approval. The key and tokens are stored in the system key
 - Hardware testing across trainers and sensors; pairing to specific ANT+ devices; multiple devices per type
 - Native renderer: Windows and Linux, and making it the default
 - More from OpenStreetMap: mapped roof shapes, other land cover (farmland, rock, glaciers), mapped leaf types, squares and car parks
-- Wahoo legacy protocol and steering; Di2 and Zwift Click/Play controllers as shifters for virtual gears without a bridge
+- Wahoo steering; Di2 and Zwift Click/Play controllers as shifters for virtual gears without a bridge
 
 ### Riding a real road, not a closed course
 

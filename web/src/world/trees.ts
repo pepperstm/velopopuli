@@ -8,6 +8,7 @@ import { api } from '../bridge'
 /** As `SPRITES_FROM` and `SPRITE_SPREAD` in `world/trees.rs`: where trees turn into sprites
  * (metres from the camera along the ground), and how far either way each tree's own
  * distance strays, so the switch has no visible line. */
+/** Must match `SPRITES_FROM` and `SPRITE_SPREAD` in `crates/core/src/world/trees.rs`. */
 export const SPRITES_FROM = 200
 const SPRITE_SPREAD = 30
 

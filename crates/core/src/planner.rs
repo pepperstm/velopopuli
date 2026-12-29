@@ -293,6 +293,7 @@ pub fn ride_time(route: &Route, power: f64, params: &PhysicsParams, rolling: imp
     // Up a wall at low power the model would crawl for ever; nobody rides slower than this.
     const SLOWEST: f64 = 1.2;
     let (mut v, mut d, mut t) = (0.0f64, 0.0f64, 0.0f64);
+    // A week's riding is a safety stop, in case a route never ends.
     while d < route.total && t < 7.0 * 86_400.0 {
         let pos = route.sample_at(d);
         let here = PhysicsParams { crr: params.crr * rolling(d), ..*params };
@@ -315,7 +316,8 @@ pub fn rolling_lookup(breakdown: &Breakdown, route_total: f64) -> impl Fn(f64) -
 }
 
 /// BRouter makes a loop through points about this far from the start; the loop it rides is
-/// roughly this many times as long.
+/// roughly this many times as long. No measurement behind 6.4 is recorded (#87), so a loop comes
+/// out roughly, not exactly, the distance asked for.
 const LOOP_PER_RADIUS: f64 = 6.4;
 
 /// The radius to ask BRouter for, for a loop of about `distance` metres.

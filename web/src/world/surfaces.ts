@@ -7,6 +7,9 @@ import * as THREE from 'three'
  * track, its inside at the right; then, in the Americas, 10, a broken yellow centre line; 11, a double
  * yellow one; 12, a divided road's carriageway, yellow along its left edge, which is the texture's right). Across: the gravel shoulder on the outer 20/256ths
  * each side (stretched down the embankment), the surface between. Along: 12 m per repeat.
+ *
+ * In the order of the road looks Rust sends (`Surface as u8`, then `UNMARKED`, the trail
+ * looks and the yellow paint in `crates/core/src/world/surface.rs`): keep the two in step.
  */
 export const SURFACES = [
   'asphalt',

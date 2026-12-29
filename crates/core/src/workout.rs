@@ -91,6 +91,8 @@ impl Workout {
             // Average of the fourth power across a linear ramp.
             let (a, b) = match s.kind {
                 StepKind::Power => (s.from, s.to),
+                // Judgement calls: a free ride is counted as easy endurance (60 % of FTP), an all-out
+                // effort as 150 %. The real figures come from the ride itself.
                 StepKind::Free => (0.6, 0.6),
                 StepKind::Max => (1.5, 1.5),
             };
@@ -120,6 +122,8 @@ pub fn parse_zwo(text: &str, id: &str) -> Result<Workout, String> {
     let mut cues = Vec::new();
     let mut t = 0.0;
     for n in body.children().filter(|n| n.is_element()) {
+        // Where a .zwo file leaves an attribute out, the defaults below are judgement calls that
+        // give a sensible step (a warm-up from 40 % to 75 %, intervals of a minute on and off).
         let dur = attr(&n, &["Duration"]).unwrap_or(0.0);
         let cadence = attr(&n, &["Cadence"]);
         let low = attr(&n, &["PowerLow"]);
@@ -244,6 +248,8 @@ pub const RAMP_RUNG_S: f64 = 60.0;
 
 /// Workouts that ship with the app.
 pub fn builtin_workouts() -> Vec<Workout> {
+    // The built-in workouts are standard sessions written for the app (judgement calls on the
+    // details); "builtin-ramp-test" is also what the FTP estimate looks for, so keep its id.
     let warm = vec![ramp(10.0, 0.45, 0.75)];
     let cool = vec![ramp(8.0, 0.65, 0.4)];
     vec![

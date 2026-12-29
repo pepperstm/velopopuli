@@ -17,6 +17,7 @@ pub struct RiderSettings {
 
 impl Default for RiderSettings {
     fn default() -> Self {
+        // Judgement calls: a typical recreational rider, until they fill in their own.
         Self { name: "Rider".into(), weight_kg: 75.0, bike_kg: 9.0, ftp: 200.0, max_hr: 185.0 }
     }
 }
@@ -34,6 +35,8 @@ pub struct PhysicsSettings {
 
 impl Default for PhysicsSettings {
     fn default() -> Self {
+        // Judgement calls: CdA of a rider on the hoods, Crr of good road tyres on tarmac, and a
+        // top speed that stands in for braking on descents.
         Self { cda: 0.32, crr: 0.004, max_speed_kph: 80.0, road_surfaces: true }
     }
 }
@@ -117,11 +120,16 @@ pub struct TrainerSettings {
     pub downhill: f64,
     /// Hold workout targets in ERG mode (otherwise targets are shown and the gradient applies).
     pub workout_erg: bool,
+    /// Coast when the rider stops pedalling, as a bike freewheels outdoors.
+    pub freewheel: bool,
 }
 
 impl Default for TrainerSettings {
     fn default() -> Self {
-        Self { difficulty: 0.75, mode: TrainerMode::Sim, erg_watts: 150.0, virtual_power: false, max_grade: 0.15, downhill: 0.5, workout_erg: true }
+        // Judgement calls: three quarters of each gradient, and half that again downhill (so 37.5 %
+        // of a descent), capped at ±15 %. They trade realism for keeping a rider moving on steep
+        // ramps, and riders can change all three.
+        Self { difficulty: 0.75, mode: TrainerMode::Sim, erg_watts: 150.0, virtual_power: false, max_grade: 0.15, downhill: 0.5, workout_erg: true, freewheel: true }
     }
 }
 
@@ -153,6 +161,7 @@ pub struct Goal {
 
 impl Default for Goal {
     fn default() -> Self {
+        // The app began as "WinterMiles": a winter's riding indoors, ending at the spring equinox.
         Self { name: "Winter miles".into(), distance_km: 1000.0, deadline: String::new(), from: String::new() }
     }
 }
@@ -259,6 +268,9 @@ pub struct Settings {
     /// Connectors (by id, see the app's `connectors` module) every finished ride is sent to without asking.
     #[serde(default)]
     pub auto_upload: Vec<String>,
+    /// Rides shorter than this many minutes aren't uploaded automatically: the summary asks
+    /// first. 0 uploads every ride.
+    pub auto_upload_min_minutes: f64,
     pub export_dir: String,
     pub goal: Goal,
     pub look: WorldLook,
@@ -270,6 +282,39 @@ pub struct Settings {
     pub diagnostics: bool,
     /// Real or virtual gears.
     pub gears: GearSettings,
+    /// How the app's screens look.
+    pub theme: Theme,
+    /// Beeps, chimes and fanfares during a ride.
+    pub sound: SoundSettings,
+}
+
+/// Sounds during a ride (made by the page).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SoundSettings {
+    /// Overall volume, 0 to 1.
+    pub volume: f64,
+    /// Countdown beeps before a workout step changes.
+    pub workout: bool,
+    /// Fanfares and chimes: summits, bests, laps, the finish.
+    pub moments: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { volume: 0.6, workout: true, moments: true }
+    }
+}
+
+/// How the app's screens look (not the 3D world).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Frosted glass over a softly lit background, as on velopopuli.com.
+    #[default]
+    Glass,
+    /// Flat, solid panels: the look before Glass.
+    Simple,
 }
 
 impl Default for Settings {
@@ -284,6 +329,7 @@ impl Default for Settings {
             buildings: true,
             scenery: true,
             auto_upload: Vec::new(),
+            auto_upload_min_minutes: 15.0,
             export_dir: String::new(),
             goal: Default::default(),
             look: Default::default(),
@@ -292,6 +338,8 @@ impl Default for Settings {
             native_renderer: false,
             diagnostics: true,
             gears: Default::default(),
+            theme: Theme::Glass,
+            sound: Default::default(),
         }
     }
 }

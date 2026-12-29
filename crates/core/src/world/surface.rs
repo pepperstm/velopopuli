@@ -41,7 +41,7 @@ impl Surface {
     }
 
     /// How much harder the surface is to roll over than smooth tarmac, as a multiple of the
-    /// rider's own rolling resistance (their tyres on tarmac). Typical road-tyre values:
+    /// rider's own rolling resistance (their tyres on tarmac), from #9. Typical road-tyre values:
     /// tarmac 0.004, concrete 0.005, compacted gravel 0.008–0.012, setts 0.012–0.020,
     /// firm earth and grass 0.012–0.020.
     pub fn rolling_factor(self) -> f64 {
