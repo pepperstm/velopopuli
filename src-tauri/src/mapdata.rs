@@ -115,6 +115,26 @@ async fn overpass_request(http: &reqwest::Client, endpoint: &'static str, query:
     Ok((parse_overpass(&text)?, endpoint))
 }
 
+/// The replies to `queries`, one per stretch of a route: the first asked of every server at once,
+/// the rest of the route of the server that answered first, all within the usual budgets. For
+/// requests that are parsed elsewhere (the extras in `extras.rs`).
+pub(crate) async fn overpass_stretches(http: &reqwest::Client, queries: &[String]) -> Result<Vec<String>, String> {
+    let Some(first) = queries.first() else { return Ok(Vec::new()) };
+    if std::env::var_os("VP_SKIP_OVERPASS").is_some() {
+        return Err("skipped by VP_SKIP_OVERPASS".into());
+    }
+    let race = select_ok(OVERPASS.map(|endpoint| Box::pin(overpass_text(http, endpoint, first))));
+    let ((text, server), _) = tokio::time::timeout(OVERPASS_FIRST_ANSWER, race).await.map_err(|_| "no Overpass server answered in time".to_string())??;
+    let rest = async {
+        let mut all = vec![text];
+        for query in &queries[1..] {
+            all.push(overpass_text(http, server, query).await?.0);
+        }
+        Ok::<_, String>(all)
+    };
+    tokio::time::timeout(OVERPASS_BUDGET, rest).await.map_err(|_| "Overpass took too long".to_string())?
+}
+
 /// The roads in an Overpass reply, and the hedges, walls and fences.
 type Ways = (Vec<MappedWay>, Vec<MappedBoundary>);
 
