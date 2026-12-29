@@ -199,15 +199,27 @@ pub enum ServerMessage {
 /// characters (except U+200D, which emoji sequences need), at most 32 characters, and never
 /// only whitespace. Receivers show the result as plain text.
 pub fn clean_name(raw: &str) -> String {
-    let kept: String = raw.chars().filter(|&c| c == '\u{200D}' || !forbidden(c)).collect();
-    // Trim before cutting to 32, so leading spaces don't use up the name.
-    let cut: String = kept.trim().chars().take(32).collect();
-    let name = cut.trim_end();
+    let name = clean_text(raw, NAME_CHARS);
     if name.is_empty() {
         "Rider".into()
     } else {
-        name.to_string()
+        name
     }
+}
+
+/// Display names are cut to this many characters (spec 6.3.1).
+const NAME_CHARS: usize = 32;
+/// A server's own explanation of a refusal is cut to this many characters. Judgement call: long
+/// enough for a sentence, short enough for the ride screen's status line. Names' 32 cut it off
+/// mid-word (review of #89).
+const MESSAGE_CHARS: usize = 120;
+
+/// `raw` without the characters spec 6.3.1 forbids in names, trimmed, at most `max` characters.
+fn clean_text(raw: &str, max: usize) -> String {
+    let kept: String = raw.chars().filter(|&c| c == '\u{200D}' || !forbidden(c)).collect();
+    // Trim before cutting, so leading spaces don't use up the room.
+    let cut: String = kept.trim().chars().take(max).collect();
+    cut.trim_end().to_string()
 }
 
 /// What the rider sees when the server refuses the connection or a place on the track. The
@@ -220,11 +232,11 @@ pub fn refusal(code: &str, message: &str) -> String {
         "invalid_room" => "the server didn't accept the room",
         _ => "the server refused the connection",
     };
-    let message = message.trim();
+    let message = clean_text(message, MESSAGE_CHARS);
     if message.is_empty() {
         reason.to_string()
     } else {
-        format!("{reason} ({})", clean_name(message))
+        format!("{reason} ({message})")
     }
 }
 
@@ -309,6 +321,9 @@ mod tests {
         assert_eq!(refusal("limit_exceeded", "max_riders reached"), "the track is full (max_riders reached)");
         assert_eq!(refusal("unknown_route", ""), "this server doesn't have this track");
         assert_eq!(refusal("something_new", "nope"), "the server refused the connection (nope)");
+        // Longer than a name may be, and still whole.
+        let long = "the public room is closed for maintenance until 18:00 UTC";
+        assert_eq!(refusal("invalid_room", long), format!("the server didn't accept the room ({long})"));
     }
 
     #[test]

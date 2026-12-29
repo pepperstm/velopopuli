@@ -538,7 +538,8 @@ impl RideEngine {
     }
 
     /// Moves remote riders on at their last speed for at most two seconds, so 1 Hz updates from
-    /// other apps (and group rides) look smooth instead of jumping. On a loop they go round
+    /// other apps (and group rides) look smooth instead of jumping. Judgement call: two missed
+    /// updates' worth, after which a rider who has gone quiet stands still rather than riding off. On a loop they go round
     /// even when this ride is "once round": they are riding laps of their own.
     fn step_remotes(&mut self, dt: f64) {
         let (total, wrap, clock) = (self.route.total, self.route.closed, self.clock);

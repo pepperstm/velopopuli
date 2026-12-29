@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::Message;
 use velopopuli_core::obn::{app_info, clean_name, position, refusal, ClientMessage, ClientRider, ServerMessage, ServerRider};
 
 /// Colours for other apps' riders. Known apps keep one colour; anything else gets a stable one.
+/// Judgement call: bright enough to stand out from this app's own riders and bots.
 const COLORS: [u32; 8] = [0x7dff8a, 0x3ec6ff, 0xffc93e, 0xff7ad9, 0xb38bff, 0xff9f43, 0x2ee6c5, 0xf5f5f5];
 
 /// The `ref` on `subscribe` and `join`. An `error` carrying it means the server refused this
@@ -25,6 +26,8 @@ const PLACE_REF: &str = "place";
 
 /// A connection that drops sooner than this after `welcome` doesn't reset the backoff, so a
 /// server that accepts and then drops us straight away isn't asked again every second.
+/// Judgement call: the spec only asks for backoff (3.5); 30 s of a working connection is taken
+/// to mean the server is really up again.
 const STABLE: Duration = Duration::from_secs(30);
 
 /// Ids are the server's, so they can't clash with each other, but they could clash with the
@@ -130,8 +133,10 @@ impl OBNLink {
         self.updates.lock().unwrap().push(update);
     }
 
-    /// A rider from `snapshot` or `joined`. Our own rider never comes back: servers don't send
-    /// it (spec 7), and if one did it would be the rider standing next to us.
+    /// A rider from `snapshot` or `joined`. Servers don't send our own rider back (spec 7). The
+    /// check below only catches a server that echoes our own `rider` token as the id; the ids a
+    /// server gives riders are its own, so it can't spot an echo under one of those. The `obn:`
+    /// prefix the session adds still keeps any echo off our own rivals (review of #89).
     fn add_rider(&self, riders: &mut Riders, rider: ServerRider) {
         if rider.id == self.rider {
             return;
@@ -162,6 +167,7 @@ pub fn app_color(app: &str) -> u32 {
 async fn run(link: Arc<OBNLink>, url: String, mut position: watch::Receiver<Option<ClientRider>>) {
     // Known across reconnects, so riders who left while we were offline can be taken away.
     let mut riders = Riders::new();
+    // Spec 3.5: exponential backoff, "for example 1 s, 2 s, 4 s, up to 60 s".
     let mut backoff = Duration::from_secs(1);
     loop {
         if link.stopped.load(Ordering::SeqCst) {
@@ -193,6 +199,8 @@ async fn connect_and_ride(link: &Arc<OBNLink>, url: &str, position: &mut watch::
     let lost = |welcomed: Option<Instant>| Outcome::Retry { reason: "lost the connection".into(), stable: welcomed.is_some_and(|t| t.elapsed() >= STABLE) };
     link.set_status("OpenBikeNet · connecting…".into());
     let ws = tokio::select! {
+        // Judgement call: long enough for a slow network's TLS handshake, short enough that the
+        // ride screen doesn't say "connecting" for long when the server is down.
         ws = tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::connect_async(url)) => match ws {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(e)) => return Outcome::Retry { reason: format!("could not connect: {e}"), stable: false },
@@ -226,6 +234,8 @@ async fn connect_and_ride(link: &Arc<OBNLink>, url: &str, position: &mut watch::
     let mut welcomed: Option<Instant> = None;
     let mut last_rx = Instant::now();
     let mut pinged = false;
+    // How often the silence checks below run. Judgement call: fine enough for the spec's 20 s
+    // and 30 s to be kept to within a few seconds.
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
@@ -310,6 +320,8 @@ async fn connect_and_ride(link: &Arc<OBNLink>, url: &str, position: &mut watch::
                 }
             },
             _ = tick.tick() => {
+                // Spec 3.5: after 20 s with nothing from the server, send a `ping`; if nothing
+                // comes in the next 10 s, treat the connection as closed.
                 if last_rx.elapsed() > Duration::from_secs(30) {
                     return Outcome::Retry { reason: "the server stopped answering".into(), stable: welcomed.is_some_and(|t| t.elapsed() >= STABLE) };
                 }

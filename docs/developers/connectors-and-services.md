@@ -8,6 +8,7 @@ Everything the app talks to over the network besides map data (which is in [The 
 | Dreeve (self-hosted) | Uploads, ghosts, rides as routes | `connectors/dreeve.rs` |
 | Intervals.icu | Uploads, planned workouts | `connectors/intervals.rs` |
 | A group-ride relay (self-hosted) | Riding together | `group.rs`, `crates/relay` |
+| An OpenBikeNet server (`wss://openbikenet.cloud/v0` by default) | Riders from other apps on Herne Hill | `obn.rs`, `crates/core/src/obn.rs` |
 | BRouter, Nominatim | Planning routes, finding places | `geo.rs` |
 | Overpass | Waymarked routes (and map detail) | `geo.rs`, `mapdata.rs` |
 | Open-Meteo | Live weather | `weather_now` in `commands.rs` |
@@ -87,7 +88,16 @@ Riders on the same **relay** with the same **room code** see each other on the r
 - **The client** ([`group.rs`](../../src-tauri/src/group.rs)): `group_fetch_route` peeks at a room and saves its route to the library. Joining is part of starting the ride (`room` in `RideRequest`). During a ride, this rider's position goes out every 500 ms, and positions from others become `Remote` rivals, each with a colour from a fixed set of eight.
 - **The same route:** `key` is a fingerprint of the GPX text (FNV-1a). Positions are only used from riders whose key matches, so riders on different routes in one room don't appear on each other's road.
 
-There's no clock sync or prediction: a rider is drawn where they last said they were, moved on at their speed (see [Drawing](drawing.md#the-3d-scene)).
+There's no clock sync. Between updates the engine moves a remote rider on at their last speed for up to two seconds (`RideEngine::step_remotes`, by the wall clock, so they keep riding while this rider is paused), and the page smooths what's left (see [Drawing](drawing.md#the-3d-scene)).
+
+## Riders from other apps (OpenBikeNet)
+
+[OpenBikeNet](https://github.com/OpenBikeNet/protocol) is an open protocol for showing riders of different indoor-cycling apps on the same route. VeloPopuli speaks v0 (`spec/v0.md` in that repository; section numbers in the code refer to it) on Herne Hill only. It's off by default, and nothing is sent until the rider turns it on.
+
+- **The pure parts** ([`crates/core/src/obn.rs`](../../crates/core/src/obn.rs)): the messages, display-name cleaning (spec 6.3.1), the plain-words reason for a refusal, and the route table. `herne-hill` and `herne-hill-clockwise` are `herne-hill-450` and `herne-hill-450-clockwise`, which works because the built-in track's measuring line is exactly 450 m (#75; see `velodrome.rs`). Written from the spec, not ported from another app's code, to keep the licences apart.
+- **The connection** ([`src-tauri/src/obn.rs`](../../src-tauri/src/obn.rs)): one WebSocket per ride, started in `Session::start` (so a ride carried on from its checkpoint joins again). It sends `hello`, `subscribe` and `join`, then this rider's position about once a second (spec 6.4), only ever the latest one. Riders from `snapshot` and `joined` become `Remote` rivals with ids prefixed `obn:`; a new snapshot after a reconnect replaces the old list. Keepalive and reconnects follow spec 3.5. A refusal of this rider's place (`error` with the `place` ref) stops the link for that ride and shows why.
+- **Group rides:** a group-ride room and OpenBikeNet are alternatives on a shared track. With OpenBikeNet on, the room is never joined.
+- **What's shared:** name, lap, distance and speed; power and cadence only if the rider ticks the box. Heart rate never. Speed is 0 whenever this rider isn't moving.
 
 ## Finding places and planning routes
 
