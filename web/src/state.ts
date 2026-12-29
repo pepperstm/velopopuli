@@ -29,6 +29,7 @@ export function mergeSettings(stored: Partial<Settings> | null): Settings {
     smart: { ...DEFAULT_SETTINGS.smart, ...s.smart },
     sound: { ...DEFAULT_SETTINGS.sound, ...s.sound },
     group: { ...DEFAULT_SETTINGS.group, ...s.group },
+    openBikeNet: { ...DEFAULT_SETTINGS.openBikeNet, ...s.openBikeNet },
     gears: { ...DEFAULT_SETTINGS.gears, ...s.gears }
   }
 }

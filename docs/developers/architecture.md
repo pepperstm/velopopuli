@@ -112,6 +112,7 @@ Heavy commands (building a terrain chunk, the road, structures) run on Tauri's b
    - every **20 ms**: merge the sensor readings, advance the engine (`RideEngine::tick`);
    - every **second** (or within 250 ms of a gear change): send the trainer a command and write a `[ride]` line to the log; update the fan and lights;
    - every **500 ms** in a group ride: send this rider's position and take in everyone else's;
+   - every **second** with OpenBikeNet on (Herne Hill only): the same with riders of other apps;
    - every **50 ms**: emit `ride:state` to the page.
 5. **The page draws** at the display's refresh rate. Between `ride:state` updates it moves the rider on at the last speed for up to 250 ms, so motion is smooth at any frame rate.
 6. **End** (`ride_finish` → `Session::finish`): under 60 recorded seconds nothing is saved. Otherwise the FIT file is written, personal bests, climb and segment bests are updated, XP and badges are worked out, the ride is added to the history and the `RideSummary` goes back to the page. The page may then upload it to connected services (see [The ride](the-ride.md#the-end-of-a-ride)).

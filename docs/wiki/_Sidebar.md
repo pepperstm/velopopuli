@@ -16,6 +16,7 @@
 - [[Dreeve]]
 - [[Intervals.icu|Intervals-icu]]
 - [[Group rides and self-hosting]]
+- [[Riders from other apps]]
 - [[Fan and lights]]
 
 **Help**

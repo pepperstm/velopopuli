@@ -30,6 +30,7 @@ mod issues;
 mod library;
 mod mapdata;
 mod native;
+mod obn;
 mod overlay;
 mod photos;
 mod secrets;

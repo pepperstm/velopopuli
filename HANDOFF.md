@@ -24,6 +24,7 @@ It started on 2026-10-13 as "WinterMiles" (an icTrainer alternative for riding G
 | **Virtual gears** | The maths is unit-tested and shifting was checked with the demo rider and the smoke harness (`VP_SMOKE_SHIFT`), but it has **never been felt on a real trainer**. |
 | **OpenBikeControl controllers** | Button decoding and the choice of one action per press are unit-tested; never connected to a real controller. |
 | **Herne Hill Velodrome** | Built-in track. The route is in `crates/core/src/velodrome.rs`; the banked track, its paint and the buildings are in `world/venue.rs`. Tested in code, and I've checked a live preview in demo mode on both renderers, each way round (`VP_SMOKE_ROUTE=herne-hill` or `herne-hill-clockwise`). Nobody has ridden it with a trainer yet. |
+| **OpenBikeNet** | Meeting riders of other apps on the shared Herne Hill route. Messages, display-name rules, route mapping and the smooth movement between updates are unit-tested; the link reconnects and pings. **Not yet run against another app**, and off by default. On the track, a group-ride room is off while it is on. |
 | **Laps on loop routes** | Lap engine, bests, segments and renderers unit-tested in `crates/core`; smoke-run across the line on Linux with three.js, not yet with the native renderer (macOS). Group standings don't show who is a lap up. |
 | **Strava** (OAuth, upload, routes, segments, activities as ghosts) | Connecting, upload and the route list were run against the live API on 2026-11-12; segments and ghost import not yet confirmed. Users must create their own API key (open source can't ship a secret). Scope is `read,read_all,activity:read_all,activity:write`; links made before 0.3.10 lack `read_all`, so private routes are hidden until the rider reconnects. |
 | **Intervals.icu** (athlete ID and API key, upload, planned workouts) | Tested against an in-process fake server (`connectors/intervals.rs` tests: connecting, upload, the calendar). Not yet run against the live service, and how it shows laps after an upload is unchecked. |
@@ -44,7 +45,7 @@ It started on 2026-10-13 as "WinterMiles" (an icTrainer alternative for riding G
 |---|---|---|
 | PR #130 (issue #127) | Don't set a trainer up as a heart-rate sensor when Bluetooth hands back empty services | Draft until the reporter tries it on Windows. Brought up to date with `main` on 13 December 2026 |
 | PR #99 (from vacagrande, issue #98) | Tropical roadside, and the Road ride / Closed race choice | Awaiting review |
-| PR #89 (from RalfLeonFasler, issue #69) | OpenBikeNet: meet riders from other apps on Herne Hill (`herne-hill-450`) | Draft. Changes requested on 2026-11-18, mostly around reconnects: stale riders after a drop, queued updates sent in a burst, fast retries after a fatal error, a group link left open, speed sent while paused. Still to do before merging: a live ride with a second app (OpenRadlr) through the public server |
+| PR #89 (from RalfLeonFasler, issue #69), carried on in a maintainer PR | OpenBikeNet: meet riders from other apps on Herne Hill (`herne-hill-450`) | Approved; brought up to date with `main` and the review's two small points done. Still to do before merging: a live ride with a second app (OpenRadlr) through the public server |
 | Branch `testing` (called `next` until 25 November 2026) | World update (#39): imagery on the ground (national orthophotos, Sentinel-2 cloudless, or the rider's own provider), buildings styled by region, skyline landmarks, live weather with its wind in the physics | Built, not in `main` or any release. Last brought up to date at v0.3.8, so it needs `main` merged in again (v0.3.9, v0.3.10 and later) before it can land. Not planned for 0.4.0; it lands in a later release |
 | Branch `feature/visual-style` (issue #50) | Settings → Virtual world → Visual style: Simple or Satellite, replacing the imagery checkbox | One commit, built on `testing`, so it lands with or after it |
 
@@ -83,7 +84,7 @@ src-tauri/          The app (Tauri 2)
                     dreeve.rs (API key, upload, recent rides, ride GPX for route import; a self-hosted Dreeve).
                     intervals.rs (athlete ID and API key, upload, workouts planned on the calendar).
                     docs/ADDING_A_CONNECTOR.md explains adding one.
-  geo, photos, smart, group, library, terrain, secrets, store
+  geo, photos, smart, group, obn, library, terrain, secrets, store
 web/                React + three.js (Vite). ui/ screens, world/ the 3D scene (scene.ts, terrain.ts, trees.ts (tree models, sprite atlas), rider.ts,
                     barriers.ts, surfaces.ts, weather.ts, native.ts = assets handed to the native renderer)
 docs/images/        README screenshots; docs/wiki/ wiki source (the user's manual)
