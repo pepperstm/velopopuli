@@ -40,7 +40,7 @@ devices.json     remembered sensors
 
 **Changing a stored shape:** give new fields `#[serde(default)]` so older files still load, and never rename a field without reading the old name too. People go back a version sometimes (see `strava_activity_id` in [Connectors](connectors-and-services.md#uploads)).
 
-**Caches have versions.** `FORMAT` (buildings, 2) and `SCENERY_FORMAT` (4) in `mapdata.rs`, and `WAY_TAGS` (4) in `world/surface.rs`. Bump the right one when what's cached, or what it means, changes. See [The world](the-world.md#caching).
+**Caches have versions.** `FORMAT` (buildings, 2) and `SCENERY_FORMAT` (5) in `mapdata.rs`, and `WAY_TAGS` (4) in `world/surface.rs`. Bump the right one when what's cached, or what it means, changes. See [The world](the-world.md#caching).
 
 **Activity files** are only uploaded or shown in the file manager if they're in `activities/` (`Store::owns_activity`), whatever path the page sends. With an export folder set, each FIT file is copied there too.
 

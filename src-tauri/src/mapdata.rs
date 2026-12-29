@@ -57,6 +57,11 @@ const MAX_AGE_OUTLINES_MS: u64 = 14 * 86_400_000;
 /// or old caches will be read wrongly (HANDOFF.md, "Caches have versions").
 const FORMAT: u32 = 2;
 const SCENERY_FORMAT: u32 = 5;
+/// The oldest scenery cache that can still stand in when the tiles can't be fetched, and whose
+/// road tags are kept when they are. Format 4 lacks only the residential and commercial areas
+/// that 5 added, so it reads correctly, just with less in it. Raise this to the new format
+/// whenever a bump changes what existing fields mean, not only what they hold (#99 review).
+const SCENERY_READABLE_FROM: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Cached {
@@ -210,18 +215,26 @@ fn carry_over_road_tags(fresh: &mut Scenery, old: Option<&Scenery>) {
     }
 }
 
+/// A stored scenery cache, as `(current, stale)`: one in this format is current, one in an older
+/// format from `SCENERY_READABLE_FROM` on is stale, and any other is of no use.
+fn sort_stored(stored: Option<CachedScenery>) -> (Option<CachedScenery>, Option<CachedScenery>) {
+    match stored {
+        Some(c) if c.format == SCENERY_FORMAT => (Some(c), None),
+        Some(c) if (SCENERY_READABLE_FROM..SCENERY_FORMAT).contains(&c.format) => (None, Some(c)),
+        _ => (None, None),
+    }
+}
+
 /// Buildings and scenery for a route: from the cache where present and fresh, otherwise
 /// downloaded. Never fails — offline simply means none (or older ones).
 pub async fn load(http: &reqwest::Client, store: &Store, route_id: &str, route: &Route, want_buildings: bool, want_scenery: bool) -> MapData {
     let (buildings_name, scenery_name) = (format!("buildings-{route_id}"), format!("scenery-{route_id}"));
     let cached: Option<Cached> = if want_buildings { store.get(&buildings_name).filter(|c: &Cached| c.format == FORMAT) } else { None };
-    // A cache in an older format is not used as it is, but its road tags (from Overpass, which is
-    // often down) are kept when the tiles are fetched again, and offline it is better than nothing.
+    // A cache in an older but still readable format is not used as it is, but its road tags
+    // (from Overpass, which is often down) are kept when the tiles are fetched again, and offline
+    // it is better than nothing. Anything older, or newer (from a later version of the app), is ignored.
     let stored: Option<CachedScenery> = if want_scenery { store.get(&scenery_name) } else { None };
-    let (cached_scenery, stale) = match stored {
-        Some(c) if c.format == SCENERY_FORMAT => (Some(c), None),
-        older => (None, older),
-    };
+    let (cached_scenery, stale) = sort_stored(stored);
     let need_buildings = want_buildings && !fresh(&cached, |c| c.fetched_at, |c| if c.detailed { MAX_AGE_MS } else { MAX_AGE_OUTLINES_MS });
     let need_scenery = want_scenery && !fresh(&cached_scenery, |c| c.fetched_at, |_| MAX_AGE_MS);
     // Road tags come from Overpass, which is often down: asked again on later rides until it answers.
@@ -255,6 +268,8 @@ pub async fn load(http: &reqwest::Client, store: &Store, route_id: &str, route: 
     );
 
     let mut tile_buildings: Option<Vec<Footprint>> = None;
+    // Set when the tiles failed and an older cache stands in: the format and date it is saved under.
+    let mut stale_saved_as: Option<(u32, u64)> = None;
     let mut scenery = match tiles {
         Some(Ok(mut tiles)) => {
             let mut scenery = Scenery::default();
@@ -290,13 +305,23 @@ pub async fn load(http: &reqwest::Client, store: &Store, route_id: &str, route: 
         }
         Some(Err(why)) => {
             crate::diag::event("map", format!("scenery unavailable: {why}"));
-            cached_scenery.or(stale).map(|c| c.scenery)
+            match (cached_scenery, stale) {
+                (Some(c), _) => Some(c.scenery),
+                // Riding on an older cache: if it is saved again below (new road tags), it keeps
+                // its old format and date, so the next ride still fetches the tiles it lacks
+                // rather than taking it for a current, fresh copy (#99 review).
+                (None, Some(old)) => {
+                    stale_saved_as = Some((old.format, old.fetched_at));
+                    Some(old.scenery)
+                }
+                (None, None) => None,
+            }
         }
         None => cached_scenery.map(|c| c.scenery),
     };
-    let fetched_at = if need_scenery { now_ms() } else { cached_fetched_at };
+    let (format, fetched_at) = stale_saved_as.unwrap_or((SCENERY_FORMAT, if need_scenery { now_ms() } else { cached_fetched_at }));
     let save = |s: &Scenery| {
-        let entry = CachedScenery { format: SCENERY_FORMAT, fetched_at, scenery: s.clone(), surfaces_tried_at };
+        let entry = CachedScenery { format, fetched_at, scenery: s.clone(), surfaces_tried_at };
         if let Err(e) = store.set(&scenery_name, &entry) {
             crate::diag::event("map", format!("caching scenery failed: {e}"));
         }
@@ -360,6 +385,20 @@ pub async fn load(http: &reqwest::Client, store: &Store, route_id: &str, route: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_readable_older_caches_stand_in() {
+        let cache = |format| Some(CachedScenery { format, fetched_at: 1, scenery: Scenery::default(), surfaces_tried_at: 0 });
+        let sorted = |format| {
+            let (current, stale) = sort_stored(cache(format));
+            (current.is_some(), stale.is_some())
+        };
+        assert_eq!(sorted(SCENERY_FORMAT), (true, false));
+        assert_eq!(sorted(SCENERY_READABLE_FROM), (false, true));
+        // Too old to read correctly, or written by a later version of the app.
+        assert_eq!(sorted(SCENERY_READABLE_FROM - 1), (false, false));
+        assert_eq!(sorted(SCENERY_FORMAT + 1), (false, false));
+    }
 
     #[test]
     fn fresh_tiles_keep_the_road_tags_of_an_older_cache() {

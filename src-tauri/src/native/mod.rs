@@ -20,8 +20,8 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use velopopuli_core::ride::{RideEngine, RivalKind};
 use velopopuli_core::world::{
-    barrier_model, sprite_frame, surface_runs, tree_model, GridMesh, Surface, World, BARRIER_LOOKS, DOUBLE_YELLOW, FORD, LAYOUT, ONEWAY_AMERICAS, SINGLETRACK, SPRITES_FROM, TIMBER, TRACK,
-    TREE_FLOATS, TREE_KINDS, UNMARKED, YELLOW,
+    barrier_model, sprite_frame, surface_runs, tree_model, GridMesh, Surface, World, BARRIER_LOOKS, DOUBLE_YELLOW, FORD, LAYOUT, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, SINGLETRACK, SPRITES_FROM,
+    TIMBER, TRACK, TREE_FLOATS, TREE_KINDS, UNMARKED, YELLOW,
 };
 use wgpu::util::DeviceExt;
 
@@ -1476,6 +1476,7 @@ impl SceneMeshes {
                     _ if look == YELLOW => "road_yellow",
                     _ if look == DOUBLE_YELLOW => "road_double-yellow",
                     _ if look == ONEWAY_AMERICAS => "road_oneway-americas",
+                    _ if look == ONEWAY_AMERICAS_RIGHT => "road_oneway-americas-right",
                     Some(Surface::Concrete) => "road_concrete",
                     Some(Surface::Cobbles) => "road_cobbles",
                     Some(Surface::Gravel) => "road_gravel",

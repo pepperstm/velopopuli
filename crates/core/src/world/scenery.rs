@@ -361,6 +361,11 @@ pub struct Scene {
     pub widths: Vec<f64>,
     /// Whether the route's road is a main road with a centre line, per route sample.
     pub marked: Vec<bool>,
+    /// Whether the mapped road the route runs on is one-way, per route sample: one carriageway of
+    /// a divided road, a one-way street or a roundabout. Empty without map tiles. The roadside plan
+    /// asks for it before calling a road divided, since hairpins and an out-and-back on an
+    /// ordinary two-way road look like two carriageways from their shape alone (#99 review).
+    pub route_oneway: Vec<bool>,
     /// Where the route is on a trail rather than a road, per route sample.
     pub trails: Vec<Option<super::surface::Trail>>,
     /// The trail's cross-slope (rise per metre across) per route sample: berms on tight turns.
@@ -986,19 +991,23 @@ impl Scene {
         scene.counts.roads = roads.len();
         // Of the mapped roads that run close beside the route, only the nearest at each place is the route's own.
         let mut nearest_road = vec![f64::INFINITY; route.n];
-        // … and what kind of road that is, for guessing its surface where it isn't mapped.
+        // … and what kind of road that is, for guessing its surface where it isn't mapped, and
+        // whether it is one-way.
         let mut nearest_kind: Vec<Option<RoadKind>> = vec![None; route.n];
+        let mut route_oneway = vec![false; route.n];
         for road in &roads {
             for (i, d) in beside.shadowed(road, &road.points()).into_iter().flatten() {
                 let range = i.saturating_sub(3)..(i + 4).min(route.n);
-                for (claim, kind) in nearest_road[range.clone()].iter_mut().zip(&mut nearest_kind[range]) {
+                for ((claim, kind), oneway) in nearest_road[range.clone()].iter_mut().zip(&mut nearest_kind[range.clone()]).zip(&mut route_oneway[range]) {
                     if d < *claim {
                         *claim = d;
                         *kind = Some(road.kind);
+                        *oneway = road.oneway;
                     }
                 }
             }
         }
+        scene.route_oneway = route_oneway;
         let covered: Vec<bool> = (0..route.n).map(|i| scene.covers(route, route.x[i], route.z[i])).collect();
         let road = route_road(route, &beside, &nearest_kind, &scenery.ways, &covered);
         (scene.surfaces, scene.widths, scene.marked, scene.trails) = (road.surfaces, road.widths, road.marked, road.trails);

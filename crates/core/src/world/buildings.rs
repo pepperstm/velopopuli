@@ -279,15 +279,19 @@ impl Buildings {
             .any(|b| (x - b.centre.0).hypot(z - b.centre.1) <= b.radius + reach)
     }
 
-    /// How many buildings stand within about `reach` metres of the point (`reach` up to a chunk).
-    pub(super) fn count_near(&self, x: f64, z: f64, reach: f64) -> usize {
+    /// Whether at least `enough` buildings stand within about `reach` metres of the point
+    /// (`reach` up to a chunk). Stops counting at `enough`: the roadside plan asks this of every
+    /// route sample, every ride, and a city chunk can hold thousands of buildings (#99 review).
+    pub(super) fn at_least_near(&self, x: f64, z: f64, reach: f64, enough: usize) -> bool {
         let (cx, cz) = chunk_of(x, z);
         (cx - 1..=cx + 1)
             .flat_map(|ix| (cz - 1..=cz + 1).map(move |iz| (ix, iz)))
             .filter_map(|key| self.by_chunk.get(&key))
             .flatten()
             .filter(|b| (x - b.centre.0).hypot(z - b.centre.1) <= b.radius + reach)
+            .take(enough)
             .count()
+            == enough
     }
 
     /// Extrudes the buildings whose centre lies in chunk `(cx, cz)`.

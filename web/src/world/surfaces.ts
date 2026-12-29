@@ -5,7 +5,8 @@ import * as THREE from 'three'
  * cobbles, gravel, dirt; then 5, tarmac without a centre line, for anything below a main road;
  * then 6, the planks of a log bridge on a trail; 7, singletrack, a narrow earth trail; 8, the stones of a ford's bed; 9, a velodrome's
  * track, its inside at the right; then, in the Americas, 10, a broken yellow centre line; 11, a double
- * yellow one; 12, a divided road's carriageway, yellow along its left edge, which is the texture's right). Across: the gravel shoulder on the outer 20/256ths
+ * yellow one; 12, a divided road's carriageway, yellow along its left edge, which is the texture's right;
+ * 13, the same with the median on the rider's right, so yellow along the texture's left). Across: the gravel shoulder on the outer 20/256ths
  * each side (stretched down the embankment), the surface between. Along: 12 m per repeat.
  *
  * In the order of the road looks Rust sends (`Surface as u8`, then `UNMARKED`, the trail
@@ -24,7 +25,8 @@ export const SURFACES = [
   'track',
   'yellow',
   'double-yellow',
-  'oneway-americas'
+  'oneway-americas',
+  'oneway-americas-right'
 ] as const
 
 /** Deterministic noise, so both renderers get the same picture. */
@@ -80,7 +82,7 @@ function tarmac(rnd: () => number): [HTMLCanvasElement, CanvasRenderingContext2D
 
 function draw(surface: number): HTMLCanvasElement {
   // The same grain on tarmac with and without a centre line, so the change shows only in the paint.
-  const plainTarmac = ['lane', 'yellow', 'double-yellow', 'oneway-americas'].includes(SURFACES[surface])
+  const plainTarmac = ['lane', 'yellow', 'double-yellow', 'oneway-americas', 'oneway-americas-right'].includes(SURFACES[surface])
   const rnd = random(17 + (plainTarmac ? 0 : surface) * 101)
   switch (SURFACES[surface] ?? 'asphalt') {
     case 'track': {
@@ -270,15 +272,17 @@ function draw(surface: number): HTMLCanvasElement {
     }
     case 'yellow':
     case 'double-yellow':
-    case 'oneway-americas': {
+    case 'oneway-americas':
+    case 'oneway-americas-right': {
       // Tarmac painted the way the Americas paint it: yellow down the middle of a two-way
       // road (broken, or double in the country), yellow along the left edge of a divided road.
       const [c, ctx] = tarmac(rnd)
       const yellow = '#e3b324'
       const white = '#e8e8e2'
       const name = SURFACES[surface]
-      // The texture's right edge is the rider's left, where a divided road's median is.
-      ctx.fillStyle = white
+      // The texture's right edge is the rider's left. The yellow edge line goes next to the
+      // median: on the right for `oneway-americas`, on the left for `-right`.
+      ctx.fillStyle = name === 'oneway-americas-right' ? yellow : white
       ctx.fillRect(25, 0, 4, 256)
       ctx.fillStyle = name === 'oneway-americas' ? yellow : white
       ctx.fillRect(227, 0, 4, 256)

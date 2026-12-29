@@ -3,11 +3,17 @@
 
 use super::height::smoothstep;
 
-/// Latitudes (degrees from the equator) over which the tropics fade out.
+/// Latitudes (degrees from the equator) over which the tropics fade out: either side of the
+/// tropics of Cancer and Capricorn (23.4°). The fade is a judgement call, so a route just over
+/// the line isn't a different world from one just inside it.
 const TROPIC_LAT: (f64, f64) = (21.0, 25.0);
-/// Heights (metres) over which the lowlands give way to highland country.
+/// Heights (metres) over which the lowlands give way to highland country. Judgement call: #98
+/// put the line at about 1,200 m, and the fade either side keeps it from being a hard edge.
 const LOWLAND_M: (f64, f64) = (900.0, 1500.0);
-/// Longitudes of the Americas, west to east.
+/// Longitudes of the Americas, west to east, roughly: clear of Asia and the Pacific on one
+/// side, and of Europe and Africa on the other. Judgement call: it only chooses yellow centre
+/// lines, so a box is enough; a country in it that paints its centre lines white would need
+/// more than this.
 const AMERICAS_LON: (f64, f64) = (-170.0, -30.0);
 
 /// How tropical a place is, from 0 (not at all) to 1: in the lowland tropics, blending out

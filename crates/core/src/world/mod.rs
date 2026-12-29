@@ -50,7 +50,7 @@ pub use scenery::{route_structures, Area, AreaKind, Crossing, Deck, Overbridge, 
 pub use structures::Structures;
 pub use surface::{
     highway_marked, highway_width, hiking_grade, is_trail, mtb_grade, parse_ways, runs as surface_runs, smooth_widths, tagged_width, way_query, MappedWay, Surface, Trail, DOUBLE_YELLOW, FORD,
-    ONEWAY_AMERICAS, SINGLETRACK, SINGLETRACK_WIDTH, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW,
+    ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, SINGLETRACK, SINGLETRACK_WIDTH, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW,
 };
 pub use trees::{
     sprite_frame, tree_model, Climate as TreeClimate, BIRCH, BROADLEAF, BUSH, COLUMN, FAN_PALM, KINDS as TREE_KINDS, PALM, PINE, RAIN_TREE, SPRITES_FROM, SPRITE_SPREAD, SPRUCE, TREE_FLOATS,
@@ -790,10 +790,15 @@ impl World {
             .enumerate()
             .map(|(i, look)| match self.roadside.as_ref() {
                 // In the Americas the centre line is yellow: a divided road's carriageway has it
-                // along its left edge, a country road a double line, any other a broken one.
+                // along the edge next to the median (its left, unless the other carriageway is
+                // on the rider's right), a country road a double line, any other a broken one.
                 Some(p) if p.americas && look == Surface::Asphalt as u8 => {
                     if p.median.get(i).is_some_and(Option::is_some) {
-                        ONEWAY_AMERICAS
+                        if p.median_side.get(i).is_some_and(|&s| s > 0.0) {
+                            ONEWAY_AMERICAS_RIGHT
+                        } else {
+                            ONEWAY_AMERICAS
+                        }
                     } else if p.stretch.get(i) == Some(&Stretch::Rural) {
                         DOUBLE_YELLOW
                     } else {

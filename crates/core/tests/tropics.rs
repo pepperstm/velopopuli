@@ -7,7 +7,7 @@ use velopopuli_core::gpx::{build_route, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::types::Course;
 use velopopuli_core::world::{
     in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Footprint, GridMesh, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE, BARRIER_JERSEY,
-    BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
+    BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
 };
 
 const SAMBORONDON: (f64, f64) = (-2.07, -79.87);
@@ -249,7 +249,9 @@ mod paint {
     fn americas_get_yellow_paint() {
         let (route, world) = corridor(SAMBORONDON.0, SAMBORONDON.1, Course::Race);
         let looks = world.road().looks;
-        assert_eq!(looks[at(&route, 500.0)], ONEWAY_AMERICAS); // a carriageway of a divided road
+        // A carriageway of a divided road, the other one east, on the rider's right: the yellow
+        // edge line is on the right, next to the median.
+        assert_eq!(looks[at(&route, 500.0)], ONEWAY_AMERICAS_RIGHT);
         assert_eq!(looks[at(&route, 2250.0)], DOUBLE_YELLOW); // rural two-lane
         assert_eq!(looks[at(&route, 2750.0)], YELLOW); // town, two-way, marked
     }
@@ -473,6 +475,12 @@ mod median_on_the_left {
     }
 
     #[test]
+    fn the_yellow_edge_line_is_on_the_left_next_to_the_median() {
+        let (route, world) = mirrored(Course::Race);
+        assert_eq!(world.road().looks[at(&route, 500.0)], ONEWAY_AMERICAS);
+    }
+
+    #[test]
     fn lamps_go_in_the_median_on_the_left_and_the_pavement_on_the_right() {
         let (route, world) = mirrored(Course::Road);
         let p = world.roadside().unwrap();
@@ -505,6 +513,10 @@ mod out_and_back {
         let mut pts: Vec<RawPoint> = (0..=150).map(|i| RawPoint { lat: lat0 + i as f64 * 10.0 / M_PER_DEG, lon: lon0, ele: Some(5.0) }).collect();
         pts.extend((0..=150).rev().map(|i| RawPoint { lat: lat0 + i as f64 * 10.0 / M_PER_DEG, lon: lon0 + east, ele: Some(5.0) }));
         let route = Arc::new(build_route("out and back", &pts).unwrap());
+        // Each carriageway mapped as a one-way road, as a divided road's are.
+        let leg = |p: &[RawPoint]| p.iter().map(|q| [q.lat, q.lon]).collect::<Vec<_>>();
+        let scenery =
+            Scenery { roads: vec![Road { kind: RoadKind::Main, oneway: true, line: leg(&pts[..=150]) }, Road { kind: RoadKind::Main, oneway: true, line: leg(&pts[151..]) }], ..Default::default() };
         let mut houses = Vec::new();
         for along in (0..1500).step_by(30) {
             for x in [-60.0, -40.0, 50.0, 70.0] {
@@ -514,13 +526,72 @@ mod out_and_back {
                 houses.push(Footprint { id: houses.len() as u64, height: 6.0, ring: vec![[lat - d, lon - d], [lat - d, lon + d], [lat + d, lon + d], [lat + d, lon - d], [lat - d, lon - d]] });
             }
         }
-        let world = World::with_map(route.clone(), None, 0.0, Some(&Scenery::default()), &houses).with_roadside(Course::Race);
+        let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &houses).with_roadside(Course::Race);
         let p = world.roadside().unwrap();
         for d in [500.0, route.total - 500.0] {
             let i = at(&route, d);
             assert!(p.median[i].is_some(), "the other leg is the other carriageway at {d} m");
             assert_eq!(p.stretch[i], Stretch::Avenue, "an avenue at {d} m");
         }
+    }
+}
+
+/// Shapes that look like two carriageways but are one ordinary two-way road (#99 review): the
+/// route's own road must be mapped one-way before the plan calls it divided.
+mod not_divided {
+    use super::*;
+
+    /// No median anywhere, and none of a divided road's paint or barriers.
+    fn assert_undivided(route: &Route, world: &World) {
+        let p = world.roadside().unwrap();
+        let divided: Vec<usize> = (0..route.n).filter(|&i| p.median[i].is_some()).collect();
+        assert!(divided.is_empty(), "{} samples taken for a divided road, from {:?} m", divided.len(), divided.first().map(|&i| i as f64 * route.step));
+        assert!(world.road().looks.iter().all(|&l| l != ONEWAY_AMERICAS && l != ONEWAY_AMERICAS_RIGHT));
+        assert!(world.barriers().iter().all(|e| e[5] as usize != BARRIER_JERSEY));
+    }
+
+    #[test]
+    fn hairpins_stacked_close_together_are_one_road() {
+        // A climb of four 300 m legs, 25 m apart, joined by hairpins, on a two-way road.
+        let (lat0, lon0) = SAMBORONDON;
+        let east = |m: f64| m / (M_PER_DEG * lat0.to_radians().cos());
+        let mut pts: Vec<RawPoint> = Vec::new();
+        for leg in 0..4 {
+            let x = leg as f64 * 25.0;
+            let mut along: Vec<f64> = (0..=30).map(|k| k as f64 * 10.0).collect();
+            if leg % 2 == 1 {
+                along.reverse();
+            }
+            pts.extend(along.iter().map(|&a| RawPoint { lat: lat0 + a / M_PER_DEG, lon: lon0 + east(x), ele: Some(5.0 + leg as f64 * 8.0 + a / 300.0 * 8.0 * if leg % 2 == 1 { -1.0 } else { 1.0 }) }));
+        }
+        let route = Arc::new(build_route("hairpins", &pts).unwrap());
+        let scenery = Scenery { roads: vec![Road { kind: RoadKind::Main, oneway: false, line: pts.iter().map(|q| [q.lat, q.lon]).collect() }], ..Default::default() };
+        let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &[]).with_roadside(Course::Race);
+        assert_undivided(&route, &world);
+    }
+
+    #[test]
+    fn an_out_and_back_on_a_two_way_road_is_one_road() {
+        // North 1500 m and back, the two legs drawn 14 m apart, on roads mapped two-way.
+        let (lat0, lon0) = SAMBORONDON;
+        let east = 14.0 / (M_PER_DEG * lat0.to_radians().cos());
+        let mut pts: Vec<RawPoint> = (0..=150).map(|i| RawPoint { lat: lat0 + i as f64 * 10.0 / M_PER_DEG, lon: lon0, ele: Some(5.0) }).collect();
+        pts.extend((0..=150).rev().map(|i| RawPoint { lat: lat0 + i as f64 * 10.0 / M_PER_DEG, lon: lon0 + east, ele: Some(5.0) }));
+        let route = Arc::new(build_route("out and back", &pts).unwrap());
+        let leg = |p: &[RawPoint]| p.iter().map(|q| [q.lat, q.lon]).collect::<Vec<_>>();
+        let scenery =
+            Scenery { roads: vec![Road { kind: RoadKind::Main, oneway: false, line: leg(&pts[..=150]) }, Road { kind: RoadKind::Main, oneway: false, line: leg(&pts[151..]) }], ..Default::default() };
+        let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &[]).with_roadside(Course::Race);
+        assert_undivided(&route, &world);
+    }
+
+    #[test]
+    fn a_one_way_frontage_road_beside_a_two_way_road_is_not_its_other_half() {
+        let route = straight_at(SAMBORONDON.0, SAMBORONDON.1, 3000.0);
+        let (mut scenery, _) = corridor_map(&route);
+        scenery.roads[0].oneway = false;
+        let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &[]).with_roadside(Course::Race);
+        assert_undivided(&route, &world);
     }
 }
 

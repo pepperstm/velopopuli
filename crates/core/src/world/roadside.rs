@@ -5,7 +5,17 @@
 //! The kinds come only from the map: whether the route runs on one carriageway of a divided
 //! road (another one-way carriageway close beside it, nearly parallel) and whether buildings
 //! stand nearby. Nothing here changes a route outside the tropics: the rules that use the
-//! plan look at `tropical` and `americas` first.
+//! plan look at `tropical` and `americas` first. (Road ride pavements use the plan on every
+//! route, through `Scene::add_pavements`.)
+//!
+//! Where the numbers come from: vacagrande tuned them by eye against one real route, Plaza Lagos
+//! to Samborondón near Guayaquil, Ecuador (28 km, #96 and #99), checked against how its avenues,
+//! divided roads and town streets look. None is from a standard. So all of them are judgement
+//! calls and safe to tune, but check a change on that route (in the smoke harness) and on a
+//! European one such as Sa Calobra, which must come out unchanged. Other tropical places may
+//! well want different values. The flow: `World::with_roadside` calls `plan` once per ride;
+//! `props`, `median_plants` and `walls` read the plan as chunks are built; `World::road` reads
+//! it for the yellow paint.
 
 use std::collections::HashMap;
 
@@ -47,16 +57,23 @@ pub struct RoadsidePlan {
     pub course: Course,
 }
 
-/// Another carriageway counts if it is this nearly parallel to the route (as a cosine)…
+/// Another carriageway counts if it is this nearly parallel to the route (as a cosine, about 20°)…
 const PARALLEL_COS: f64 = 0.94;
 /// …its centre line this far beyond the route's edge…
 const MEDIAN_REACH: (f64, f64) = (1.0, 40.0);
 /// …for at least this far along the route.
+/// Judgement call: loose enough for a median that wanders and a carriageway that bends away a
+/// little, tight enough that a slip road or a crossing street isn't a median (and `DIVIDED_MIN_M`
+/// drops what's alongside only briefly). The route's own road must also be mapped one-way.
 const DIVIDED_MIN_M: f64 = 60.0;
 /// A sample is built up when this many buildings stand within `URBAN_REACH_M` of it.
+/// Judgement call: a few houses along a country road stay rural; a row of them makes a town.
+/// The test route has few mapped buildings (#96), so housing land use counts too, below.
 const URBAN_BUILDINGS: usize = 6;
 const URBAN_REACH_M: f64 = 150.0;
 /// Where to look for housing on the map round a sample: `(distance, angle)`, out to 120 m.
+/// Judgement call: sixteen points, enough not to miss an estate beside the road, few enough to
+/// ask at every sample.
 const HOUSING_PROBES: [(f64, f64); 16] = {
     const Q: f64 = std::f64::consts::FRAC_PI_4;
     [
@@ -79,8 +96,11 @@ const HOUSING_PROBES: [(f64, f64); 16] = {
     ]
 };
 /// Changes of stretch shorter than this are smoothed away.
+/// Judgement call: a gap between two houses or one missing building shouldn't flick the roadside
+/// from town to country and back.
 const STRETCH_MIN_M: f64 = 200.0;
-/// Route samples are binned in squares this wide to find the ones near a carriageway.
+/// Route samples are binned in squares this wide to find the ones near a carriageway. Only for
+/// speed: any size gives the same plan, since each strip searches every bin it could reach.
 const BIN_M: f64 = 50.0;
 
 /// The route's direction at sample `i`, as a unit vector in `(x, z)`.
@@ -95,6 +115,11 @@ fn tangent(route: &Route, i: usize) -> (f64, f64) {
 pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course) -> RoadsidePlan {
     let n = route.n;
     let half = |i: usize| scene.widths.get(i).copied().unwrap_or(ROAD_WIDTH) / 2.0;
+    // A divided road's carriageways are each mapped one-way. Asking it of the route's own road
+    // keeps hairpins stacked close together, and the return leg of an out-and-back on an ordinary
+    // two-way road, from passing as a divided road by their shape alone; it also keeps a one-way
+    // frontage road beside a two-way road from counting as the other half of it (#99 review).
+    let oneway = |i: usize| scene.route_oneway.get(i).copied().unwrap_or(false);
 
     // The nearest other carriageway beside each sample: (signed offset to the right, its half width).
     let mut bins: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
@@ -115,7 +140,7 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
         let (bz0, bz1) = (((mid.1 - reach) / BIN_M).floor() as i32, ((mid.1 + reach) / BIN_M).floor() as i32);
         for bx in bx0..=bx1 {
             for bz in bz0..=bz1 {
-                for &i in bins.get(&(bx, bz)).into_iter().flatten() {
+                for &i in bins.get(&(bx, bz)).into_iter().flatten().filter(|&&i| oneway(i)) {
                     let (tx, tz) = tangent(route, i);
                     if (tx * ux + tz * uz).abs() < PARALLEL_COS {
                         continue;
@@ -144,11 +169,11 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
     // route itself, not a road in the scene, so look among the route's own samples too, for one
     // running the other way well along it (not the stretch either side of this sample).
     let far_apart = (2.0 * MEDIAN_REACH.1 / route.step).ceil() as usize;
-    for i in 0..n {
+    for i in (0..n).filter(|&i| oneway(i)) {
         let (tx, tz) = tangent(route, i);
         let (bx, bz) = ((route.x[i] / BIN_M).floor() as i32, (route.z[i] / BIN_M).floor() as i32);
         for j in (bx - 1..=bx + 1).flat_map(|x| (bz - 1..=bz + 1).map(move |z| (x, z))).filter_map(|key| bins.get(&key)).flatten().copied() {
-            if j.abs_diff(i) < far_apart {
+            if j.abs_diff(i) < far_apart || !oneway(j) {
                 continue;
             }
             let (ux, uz) = tangent(route, j);
@@ -182,7 +207,7 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
             scene.residential.at(px, pz) || scene.commercial.at(px, pz)
         })
     };
-    let urban: Vec<bool> = (0..n).map(|i| buildings.count_near(route.x[i], route.z[i], URBAN_REACH_M) >= URBAN_BUILDINGS || housing_near(i)).collect();
+    let urban: Vec<bool> = (0..n).map(|i| buildings.at_least_near(route.x[i], route.z[i], URBAN_REACH_M, URBAN_BUILDINGS) || housing_near(i)).collect();
     let mut stretch: Vec<Stretch> = (0..n)
         .map(|i| match (median[i].is_some(), urban[i]) {
             (true, true) => Stretch::Avenue,
@@ -198,6 +223,9 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
     let typical = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
     RoadsidePlan { stretch, median, median_side, tropical: tropical_weight(route.lat0.abs(), typical) > 0.5, americas: in_americas(route.lon0), course }
 }
+
+// The props' sizes and spacings below are judgement calls, matched by eye to the test route's
+// streets (see the module comment). The spacing of lamps and palms is a look, not a measurement.
 
 /// Lamps stand this far apart along an avenue or a town street, the first this far in.
 const LAMP_SPACING_M: f64 = 38.0;
@@ -376,6 +404,8 @@ pub(super) fn median_plants(world: &super::World, plan: &RoadsidePlan, cx: i32, 
 
 /// Walls along housing estates: looked for every `WALL_STEP_M` along the route, from
 /// `WALL_FROM_M` to `WALL_TO_M` beyond the road's edge in 1 m steps.
+/// Judgement call: fine enough that a wall follows an estate's edge as it bends, and short
+/// runs are dropped so a corner of housing land doesn't get a stub of wall.
 const WALL_STEP_M: f64 = 2.5;
 const WALL_FROM_M: f64 = 3.0;
 const WALL_TO_M: f64 = 60.0;
