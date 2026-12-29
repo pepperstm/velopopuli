@@ -21,6 +21,8 @@ Then press **Start riding**.
 - **Closed race:** the road closed to traffic, as on a race day: crowd barriers line both sides, with netting round the outside of tight hairpins.
 - **Road ride:** the road as it is on an ordinary day. There are no crowd barriers or netting, and kerbs and pavements line the road where it is built up: along both sides of a town street, and along the outer side of a divided road through town.
 
+The app remembers your last choice for next time.
+
 More of the real road will come to road rides: junctions that join up, the road's own markings and street furniture.
 
 ## The screen

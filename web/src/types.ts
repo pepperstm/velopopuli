@@ -46,6 +46,8 @@ export interface Settings {
   theme: Theme
   /** Beeps, chimes and fanfares during a ride. */
   sound: { volume: number; workout: boolean; moments: boolean }
+  /** The last Closed race / Road ride choice, where the ride setup screen starts (#98). */
+  course: Course
 }
 
 export type Theme = 'glass' | 'simple'
@@ -112,7 +114,8 @@ export const DEFAULT_SETTINGS: Settings = {
     keysEasier: ['[', '-', 'PageUp', 'ArrowLeft']
   },
   theme: 'glass',
-  sound: { volume: 0.6, workout: true, moments: true }
+  sound: { volume: 0.6, workout: true, moments: true },
+  course: 'race'
 }
 
 export type SurfaceClass = 'paved' | 'cobbles' | 'gravel' | 'dirt' | 'unknown'

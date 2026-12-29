@@ -13,7 +13,7 @@ const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`
 /** Chosen before a ride: a workout, ghosts to race, segments from connected services and a group-ride room. */
 export function RideSetup(props: { route: RouteMeta; room?: string; onCancel: () => void; onStart: (r: RideRequest) => void }): React.JSX.Element {
   const { route } = props
-  const { settings } = useSettings()
+  const { settings, update } = useSettings()
   const u = settings.units
   const [workouts, setWorkouts] = useState<WorkoutMeta[]>([])
   const [workoutId, setWorkoutId] = useState<string>('')
@@ -28,7 +28,12 @@ export function RideSetup(props: { route: RouteMeta; room?: string; onCancel: ()
   const [error, setError] = useState('')
   const [isLoop, setIsLoop] = useState(false)
   const [laps, setLaps] = useState('')
-  const [course, setCourse] = useState<Course>('race')
+  // Starts at the last choice, and remembers a new one straight away (#98).
+  const [course, setCourse] = useState<Course>(settings.course)
+  const chooseCourse = (c: Course): void => {
+    setCourse(c)
+    update((s) => ({ ...s, course: c }))
+  }
   const [connectors, setConnectors] = useState<ConnectorEntry[]>([])
   const isDemo = route.id === 'demo'
   // A built-in velodrome (its card is the anticlockwise route): which way round to ride it.
@@ -144,7 +149,7 @@ export function RideSetup(props: { route: RouteMeta; room?: string; onCancel: ()
         {!isTrack && (
           <>
             <h3>The road</h3>
-            <select value={course} onChange={(e) => setCourse(e.target.value as Course)}>
+            <select value={course} onChange={(e) => chooseCourse(e.target.value as Course)}>
               <option value="race">Closed race: crowd barriers, the road to yourself</option>
               <option value="road">Road ride: the open road, kerbs and pavements in towns</option>
             </select>

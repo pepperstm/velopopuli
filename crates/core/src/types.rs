@@ -286,6 +286,9 @@ pub struct Settings {
     pub theme: Theme,
     /// Beeps, chimes and fanfares during a ride.
     pub sound: SoundSettings,
+    /// The last Closed race / Road ride choice, so the ride setup screen starts there: someone
+    /// who mostly rides the open road shouldn't have to switch it every time (#98).
+    pub course: Course,
 }
 
 /// Sounds during a ride (made by the page).
@@ -340,6 +343,7 @@ impl Default for Settings {
             gears: Default::default(),
             theme: Theme::Glass,
             sound: Default::default(),
+            course: Course::Race,
         }
     }
 }
