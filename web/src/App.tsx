@@ -47,6 +47,7 @@ async function runSmoke(setScreen: (s: Screen) => void): Promise<void> {
         groupRoom: smoke.room,
         ghostIds: smoke.ghosts ?? [],
         laps: smoke.laps ?? null,
+        course: smoke.course ?? 'race',
         resume: smoke.resume,
         direction: smoke.direction ?? 'forward'
       }

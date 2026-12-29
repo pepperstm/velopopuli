@@ -1156,6 +1156,8 @@ pub struct SmokeConfig {
     route: Option<String>,
     /// On the Explore screen, plan `lat,lon;lat,lon;…` or make `loop:lat,lon,km` (VP_SMOKE_PLAN).
     plan: Option<String>,
+    /// `race` or `road`: a closed race or a road ride (VP_SMOKE_COURSE).
+    course: Option<String>,
     /// Switch the ride to overlay mode a few seconds in (VP_SMOKE_OVERLAY).
     overlay: bool,
     /// Carry on the ride in the checkpoint instead of starting one (VP_SMOKE_RESUME).
@@ -1196,6 +1198,7 @@ pub fn smoke_config() -> Option<SmokeConfig> {
         laps: std::env::var("VP_SMOKE_LAPS").ok().and_then(|v| v.parse().ok()),
         route: std::env::var("VP_SMOKE_ROUTE").ok(),
         plan: std::env::var("VP_SMOKE_PLAN").ok(),
+        course: std::env::var("VP_SMOKE_COURSE").ok(),
         overlay: std::env::var_os("VP_SMOKE_OVERLAY").is_some(),
         resume: std::env::var_os("VP_SMOKE_RESUME").is_some(),
         direction: std::env::var("VP_SMOKE_DIRECTION").ok(),

@@ -26,7 +26,7 @@ A full debug build plus a universal release build need about 10 GB in `target/`.
 
 ## Tests
 
-There are 178 tests: 148 for the core, 1 for the relay and 29 for the app. `cargo test --workspace` runs all but four, which need the network and run only when asked for (`cargo test -p velopopuli -- --ignored`).
+There are 219 tests: 182 for the core, 1 for the relay and 36 for the app. `cargo test --workspace` runs all but four, which need the network and run only when asked for (`cargo test -p velopopuli -- --ignored`).
 
 | Where | What it covers |
 |---|---|
@@ -63,6 +63,7 @@ VP_DATA_DIR=/tmp/vp VP_SMOKE=/tmp/vp/shot.png target/debug/velopopuli
 | `VP_SMOKE_ROUTE` | Ride this route id instead of the newest in the library (e.g. `herne-hill`, `herne-hill-clockwise`, `demo`) |
 | `VP_SMOKE_AT` | Start this many metres along the route |
 | `VP_SMOKE_CAM` | Camera: 0 behind, 1 high behind, 2 alongside, 3 overhead (good for junctions) |
+| `VP_SMOKE_COURSE` | `race` (the default) for a closed race, `road` for a road ride |
 | `VP_SMOKE_LAPS` | Ride a loop for this many laps (`0`: until stopped) |
 | `VP_SMOKE_WORKOUT` | Ride with this workout (e.g. `builtin-sweetspot`) |
 | `VP_SMOKE_GHOSTS` | Race these ghosts (comma-separated ids) |

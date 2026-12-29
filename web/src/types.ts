@@ -46,6 +46,8 @@ export interface Settings {
   theme: Theme
   /** Beeps, chimes and fanfares during a ride. */
   sound: { volume: number; workout: boolean; moments: boolean }
+  /** The last Closed race / Road ride choice, where the ride setup screen starts (#98). */
+  course: Course
 }
 
 export type Theme = 'glass' | 'simple'
@@ -112,7 +114,8 @@ export const DEFAULT_SETTINGS: Settings = {
     keysEasier: ['[', '-', 'PageUp', 'ArrowLeft']
   },
   theme: 'glass',
-  sound: { volume: 0.6, workout: true, moments: true }
+  sound: { volume: 0.6, workout: true, moments: true },
+  course: 'race'
 }
 
 export type SurfaceClass = 'paved' | 'cobbles' | 'gravel' | 'dirt' | 'unknown'
@@ -326,6 +329,8 @@ export interface RideRequest {
   direction?: RouteDirection
   /** Carry on the ride cut short (the backend uses its own saved request). */
   resume?: boolean
+  /** A closed race (crowd barriers, the road to yourself) or a road ride (the open road). Absent = a closed race. */
+  course?: Course
 }
 
 export type RouteDirection = 'forward' | 'reverse' | 'outAndBack'
@@ -341,6 +346,8 @@ export interface RideCheckpoint {
   /** Recent enough to carry on; otherwise it can only be saved or discarded. */
   canCarryOn: boolean
 }
+
+export type Course = 'race' | 'road'
 
 export interface Profile {
   xp: number

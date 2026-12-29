@@ -8,6 +8,7 @@ import type {
   ConnectorEntry,
   ConnectorStatus,
   ControllerAction,
+  Course,
   DevicesSnapshot,
   FitnessOverview,
   GearPreview,
@@ -193,6 +194,7 @@ export const api = {
         laps: number | null
         route: string | null
         plan: string | null
+        course: Course | null
         overlay: boolean
         resume: boolean
         direction: RouteDirection | null
