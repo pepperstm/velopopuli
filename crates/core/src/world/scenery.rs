@@ -1226,6 +1226,8 @@ impl Scene {
     /// with a light edge on both sides that reads as the kerb.
     pub(super) fn add_pavements(&mut self, route: &Route, plan: &super::roadside::RoadsidePlan, half_width: impl Fn(usize) -> f64) {
         use super::roadside::Stretch;
+        // Judgement calls: a pavement two people can pass on, a kerb's width of road edge before
+        // it, and pieces short enough to follow the road round a bend.
         const PAVEMENT_M: f64 = 2.5;
         const KERB_GAP_M: f64 = 0.3;
         const PIECE_M: f64 = 20.0;

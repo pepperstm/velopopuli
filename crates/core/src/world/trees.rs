@@ -223,7 +223,8 @@ impl Climate {
     /// in [0, 1).
     pub fn kind_at(self, (x, z): (f64, f64), height: f64, wood: bool, roll: f64, pick: f64) -> u8 {
         // In the lowland tropics, rain trees, palms and broadleaf evergreens. Outside them the
-        // weight is 0 and `roll` passes through unchanged, so nothing below changes.
+        // weight is 0 and `roll` passes through unchanged, so nothing below changes. The shares
+        // are a judgement call, set by eye on the test route in Ecuador (#96).
         let tropic = super::tropics::tropical_weight(self.lat, height);
         if roll < tropic {
             let mix: &[(u8, f64)] = if wood { &[(BROADLEAF, 0.45), (RAIN_TREE, 0.25), (PALM, 0.15)] } else { &[(RAIN_TREE, 0.35), (PALM, 0.25), (FAN_PALM, 0.15)] };
