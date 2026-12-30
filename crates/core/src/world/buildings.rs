@@ -7,15 +7,20 @@ use serde::{Deserialize, Serialize};
 
 use super::height::{hash2, HeightField};
 pub use super::mesh::TriMesh as BuildingMesh;
+use super::styles::{is_shed, muted, parse_colour, roof_material, tagged_roof, wall_material, Roof, Style, Tags, SHED_WALLS};
 use super::CHUNK;
 use crate::gpx::Route;
 
 /// A building outline as mapped: a closed ring of `[lat, lon]` and a height in metres.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Footprint {
     pub id: u64,
     pub height: f32,
     pub ring: Vec<[f64; 2]>,
+    /// What the map says of its look (`styles.rs`). Empty from the vector tiles, and in caches
+    /// saved before it was read, which then take their region's style until refreshed.
+    #[serde(default, skip_serializing_if = "Tags::is_empty")]
+    pub tags: Tags,
 }
 
 #[derive(Deserialize)]
@@ -93,13 +98,14 @@ pub fn parse_overpass(json: &str) -> Result<Vec<Footprint>, String> {
             continue;
         }
         let height = height_from_tags(&e.tags);
+        let tags = Tags::from_osm(&e.tags);
         if let Some(ring) = closed_ring(&e.geometry) {
-            out.push(Footprint { id: e.id, height, ring });
+            out.push(Footprint { id: e.id, height, ring, tags: tags.clone() });
         }
         // Multipolygons: each closed outer ring becomes a block; courtyards are ignored.
         for (k, m) in e.members.iter().enumerate().filter(|(_, m)| m.role == "outer") {
             if let Some(ring) = closed_ring(&m.geometry) {
-                out.push(Footprint { id: e.id.wrapping_mul(31).wrapping_add(k as u64), height, ring });
+                out.push(Footprint { id: e.id.wrapping_mul(31).wrapping_add(k as u64), height, ring, tags: tags.clone() });
             }
         }
     }
@@ -124,6 +130,48 @@ struct Building {
     centre: (f64, f64),
     radius: f64,
     seed: i32,
+    /// Wall and roof colours (sRGB) and the roof's shape, decided once (`Buildings::new`).
+    wall: [f64; 3],
+    roof_colour: [f64; 3],
+    roof: Roof,
+}
+
+/// A building's wall and roof colours (sRGB) and roof shape: what the map says, then the
+/// region's style. `area` in square metres; the ring wound with positive area.
+fn look(tags: &Tags, style: &Style, seed: i32, ring: &[(f64, f64)], area: f64) -> ([f64; 3], [f64; 3], Roof) {
+    let pick = |list: &[[f64; 3]], channel: i32| list[(hash2(seed, channel) * list.len() as f64) as usize % list.len()];
+    let shed = is_shed(tags.building.as_deref());
+    let wall = tags.wall_colour.as_deref().and_then(parse_colour).map(muted).or_else(|| tags.wall_material.as_deref().and_then(wall_material)).unwrap_or_else(|| {
+        if shed {
+            pick(&SHED_WALLS, 1)
+        } else {
+            pick(style.walls, 1)
+        }
+    });
+    let n = ring.len();
+    let convex = (0..n).all(|i| cross(ring[i], ring[(i + 1) % n], ring[(i + 2) % n]) >= -1e-6);
+    let roof = match tags.roof_shape.as_deref().and_then(tagged_roof) {
+        Some(Roof::Gabled | Roof::Hipped) if n == 4 && area < TAGGED_PITCH_M2 => tags.roof_shape.as_deref().and_then(tagged_roof).unwrap_or(Roof::Gabled),
+        Some(Roof::Hipped | Roof::Pyramidal) if convex && area < TAGGED_PITCH_M2 => Roof::Pyramidal,
+        Some(_) => Roof::Flat,
+        None if shed => Roof::Flat,
+        None if n == 4 && area < HOUSE_M2 => {
+            if hash2(seed, 3) < style.flat {
+                Roof::Flat
+            } else if hash2(seed, 4) < style.hipped {
+                Roof::Hipped
+            } else {
+                Roof::Gabled
+            }
+        }
+        None => Roof::Flat,
+    };
+    let roof_colour = tags.roof_colour.as_deref().and_then(parse_colour).map(muted).or_else(|| tags.roof_material.as_deref().and_then(roof_material)).unwrap_or_else(|| match style.flat_roof {
+        Some(flat) if area > BIG_ROOF_M2 || roof == Roof::Flat => flat,
+        None if area > BIG_ROOF_M2 => BIG_ROOF,
+        _ => pick(style.roofs, 2),
+    });
+    (wall, roof_colour, roof)
 }
 
 fn signed_area(ring: &[(f64, f64)]) -> f64 {
@@ -173,9 +221,14 @@ fn inside(ring: &[(f64, f64)], x: f64, z: f64) -> bool {
     hit
 }
 
-// Wall and roof colours, authored in sRGB.
-const WALLS: [[f64; 3]; 6] = [[0.86, 0.82, 0.74], [0.80, 0.74, 0.66], [0.90, 0.88, 0.84], [0.74, 0.70, 0.66], [0.84, 0.76, 0.62], [0.70, 0.62, 0.56]];
-const ROOFS: [[f64; 3]; 4] = [[0.55, 0.27, 0.20], [0.36, 0.36, 0.40], [0.45, 0.33, 0.28], [0.50, 0.50, 0.50]];
+/// The roof of a big building (over `BIG_ROOF_M2`), where the region has no flat-roof colour.
+const BIG_ROOF: [f64; 3] = [0.50, 0.50, 0.50];
+const BIG_ROOF_M2: f64 = 600.0;
+/// A plain four-cornered outline smaller than this gets a pitched roof unless the map or the
+/// region says otherwise…
+const HOUSE_M2: f64 = 450.0;
+/// …and one tagged with a pitched roof gets it up to this size. Judgement calls.
+const TAGGED_PITCH_M2: f64 = 2000.0;
 /// Storey height, and the rough width of one window bay, in metres.
 const STOREY: f64 = 3.0;
 const BAY: f64 = 3.2;
@@ -206,6 +259,7 @@ impl Buildings {
             None => true,
         };
         let mut out = Buildings::default();
+        let mut styles: HashMap<(i32, i32), &'static Style> = HashMap::new();
         for f in footprints {
             let mut ring: Vec<(f64, f64)> = f.ring.iter().map(|p| route.to_local(p[0], p[1])).collect();
             if ring.len() > 1 && ring.first() == ring.last() {
@@ -247,7 +301,12 @@ impl Buildings {
                 continue;
             }
             let radius = ring.iter().map(|p| (p.0 - centre.0).hypot(p.1 - centre.1)).fold(0.0, f64::max);
-            let building = Building { ground: ground.iter().map(|g| g.0).collect(), ring, height: f.height as f64, centre, radius, seed: (f.id ^ (f.id >> 32)) as i32 };
+            let seed = (f.id ^ (f.id >> 32)) as i32;
+            let (lat, lon) = route.to_lat_lon(centre.0, centre.1);
+            // One country lookup per tenth of a degree (about 10 km), not per building.
+            let style = *styles.entry(((lat * 10.0).floor() as i32, (lon * 10.0).floor() as i32)).or_insert_with(|| Style::at(lat, lon));
+            let (wall, roof_colour, roof) = look(&f.tags, style, seed, &ring, area.abs());
+            let building = Building { ground: ground.iter().map(|g| g.0).collect(), ring, height: f.height as f64, centre, radius, seed, wall, roof_colour, roof };
             out.by_chunk.entry(chunk_of(centre.0, centre.1)).or_default().push(building);
             out.count += 1;
         }
@@ -310,11 +369,8 @@ impl Buildings {
             let linear = |c: [f64; 3], k: f64| c.map(|v| ((v * k).clamp(0.0, 1.0)).powf(2.2) as f32);
             // A slight per-building brightness shift keeps a terrace from reading as one slab.
             let shade = 0.92 + hash2(b.seed, 7) * 0.16;
-            let wall = WALLS[(hash2(b.seed, 1) * WALLS.len() as f64) as usize % WALLS.len()];
-            let area = signed_area(&b.ring);
-            let roof = if area > 600.0 { ROOFS[3] } else { ROOFS[(hash2(b.seed, 2) * 3.0) as usize % 3] };
             // Darker at the foot, lighter at the eaves: cheap depth without textures.
-            let (wall_top, wall_base, roof) = (linear(wall, shade), linear(wall, shade * 0.8), linear(roof, shade));
+            let (wall_top, wall_base, roof) = (linear(b.wall, shade), linear(b.wall, shade * 0.8), linear(b.roof_colour, shade));
 
             let at = |p: (f64, f64), y: f64| [p.0, y, p.1];
             for i in 0..n {
@@ -329,30 +385,130 @@ impl Buildings {
             }
 
             let up = [0.0, 1.0, 0.0];
-            if n == 4 && area < 450.0 {
-                // A simple house: pitched roof with the ridge along its longer side.
-                let long = |i: usize| (b.ring[(i + 1) % 4].0 - b.ring[i].0).hypot(b.ring[(i + 1) % 4].1 - b.ring[i].1);
-                let r = if long(0) >= long(1) { 0 } else { 1 };
-                let q = |i: usize| b.ring[(i + r) % 4];
-                let mid = |a: (f64, f64), c: (f64, f64)| ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0);
-                let ridge = top + (long(r + 1) * 0.32).min(3.2);
-                let (m1, m2) = (at(mid(q(1), q(2)), ridge), at(mid(q(3), q(0)), ridge));
-                let eave = |i: usize| at(q(i), top);
-                for (a, c, ra, rc) in [(eave(0), eave(1), m2, m1), (eave(2), eave(3), m1, m2)] {
-                    mesh.triangle([a, c, rc], up, [roof; 3], [PLAIN; 3]);
-                    mesh.triangle([a, rc, ra], up, [roof; 3], [PLAIN; 3]);
+            match b.roof {
+                Roof::Gabled | Roof::Hipped if n == 4 => {
+                    // Pitched: the ridge along the longer side. Gabled ends are triangular walls
+                    // in the wall colour; hipped ends slope up to the ridge, which is shortened by
+                    // half the short side at each end (45° hips), keeping at least a metre of ridge.
+                    let long = |i: usize| (b.ring[(i + 1) % 4].0 - b.ring[i].0).hypot(b.ring[(i + 1) % 4].1 - b.ring[i].1);
+                    let r = if long(0) >= long(1) { 0 } else { 1 };
+                    let q = |i: usize| b.ring[(i + r) % 4];
+                    let mid = |a: (f64, f64), c: (f64, f64)| ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0);
+                    let ridge = top + (long(r + 1) * 0.32).min(3.2);
+                    let (e1, e2) = (mid(q(1), q(2)), mid(q(3), q(0)));
+                    let inset = if b.roof == Roof::Hipped { (long(r + 1) / 2.0 / long(r).max(1e-9)).min(0.5 - 0.5 / long(r).max(1.0)).max(0.0) } else { 0.0 };
+                    let towards = |p: (f64, f64), o: (f64, f64)| (p.0 + (o.0 - p.0) * inset, p.1 + (o.1 - p.1) * inset);
+                    let (m1, m2) = (at(towards(e1, e2), ridge), at(towards(e2, e1), ridge));
+                    let eave = |i: usize| at(q(i), top);
+                    for (a, c, ra, rc) in [(eave(0), eave(1), m2, m1), (eave(2), eave(3), m1, m2)] {
+                        mesh.triangle([a, c, rc], up, [roof; 3], [PLAIN; 3]);
+                        mesh.triangle([a, rc, ra], up, [roof; 3], [PLAIN; 3]);
+                    }
+                    for (i, m) in [(1, m1), (3, m2)] {
+                        let (a, c) = (q(i), q((i + 1) % 4));
+                        if b.roof == Roof::Hipped {
+                            mesh.triangle([at(a, top), at(c, top), m], up, [roof; 3], [PLAIN; 3]);
+                        } else {
+                            mesh.triangle([at(a, top), at(c, top), m], [c.1 - a.1, 0.0, a.0 - c.0], [wall_top; 3], [PLAIN; 3]);
+                        }
+                    }
                 }
-                // The triangular gable ends, in the wall colour.
-                for (i, m) in [(1, m1), (3, m2)] {
-                    let (a, c) = (q(i), q((i + 1) % 4));
-                    mesh.triangle([at(a, top), at(c, top), m], [c.1 - a.1, 0.0, a.0 - c.0], [wall_top; 3], [PLAIN; 3]);
+                Roof::Pyramidal => {
+                    // Every wall slopes up to a point over the middle (`look` only allows this on a
+                    // convex outline). Judgement call: about a third as high as it is wide, up to 6 m.
+                    let apex = at(b.centre, top + (b.radius * 0.6).min(6.0));
+                    for i in 0..n {
+                        mesh.triangle([at(b.ring[i], top), at(b.ring[(i + 1) % n], top), apex], up, [roof; 3], [PLAIN; 3]);
+                    }
                 }
-            } else {
-                for tri in triangulate(&b.ring) {
-                    mesh.triangle(tri.map(|k| at(b.ring[k], top)), up, [roof; 3], [PLAIN; 3]);
+                _ => {
+                    for tri in triangulate(&b.ring) {
+                        mesh.triangle(tri.map(|k| at(b.ring[k], top)), up, [roof; 3], [PLAIN; 3]);
+                    }
                 }
             }
         }
         mesh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::styles::TEMPERATE;
+    use super::*;
+
+    /// A 10 m by 8 m house, wound with positive area.
+    fn house() -> Vec<(f64, f64)> {
+        vec![(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)]
+    }
+
+    fn tags(pairs: &[(&str, &str)]) -> Tags {
+        Tags::from_osm(&pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    }
+
+    #[test]
+    fn the_map_s_colours_materials_and_roof_come_first() {
+        let t = tags(&[("building", "house"), ("building:colour", "#ffffff"), ("roof:material", "slate"), ("roof:shape", "hipped")]);
+        let (wall, roof_colour, roof) = look(&t, &TEMPERATE, 7, &house(), 80.0);
+        assert_eq!(wall, muted([1.0, 1.0, 1.0]));
+        assert_eq!(roof_colour, roof_material("slate").unwrap());
+        assert_eq!(roof, Roof::Hipped);
+        let brick = look(&tags(&[("building:material", "brick")]), &TEMPERATE, 7, &house(), 80.0).0;
+        assert_eq!(brick, wall_material("brick").unwrap());
+    }
+
+    #[test]
+    fn untagged_european_houses_look_as_they_did() {
+        for seed in 0..200 {
+            let (wall, roof_colour, roof) = look(&Tags::default(), &TEMPERATE, seed, &house(), 80.0);
+            assert!(TEMPERATE.walls.contains(&wall) && TEMPERATE.roofs.contains(&roof_colour));
+            assert_eq!(roof, Roof::Gabled);
+        }
+        let big: Vec<(f64, f64)> = vec![(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)];
+        assert_eq!(look(&Tags::default(), &TEMPERATE, 1, &big, 800.0), (look(&Tags::default(), &TEMPERATE, 1, &big, 800.0).0, BIG_ROOF, Roof::Flat));
+    }
+
+    #[test]
+    fn regions_have_their_own_looks() {
+        let shares = |lat: f64, lon: f64| {
+            let style = Style::at(lat, lon);
+            let roofs: Vec<Roof> = (0..400).map(|seed| look(&Tags::default(), style, seed, &house(), 80.0).2).collect();
+            let share = |r: Roof| roofs.iter().filter(|&&x| x == r).count() as f64 / 400.0;
+            (style.name, share(Roof::Flat), share(Roof::Hipped))
+        };
+        let (name, flat, _) = shares(30.04, 31.24); // Cairo
+        assert_eq!(name, "arid");
+        assert!(flat > 0.8, "mostly flat roofs: {flat}");
+        let (name, flat, hipped) = shares(-33.87, 151.21); // Sydney
+        assert_eq!(name, "australasian");
+        assert!(flat == 0.0 && hipped > 0.4, "{hipped}");
+        assert_eq!(Style::at(59.33, 18.07).name, "nordic");
+        assert_eq!(Style::at(43.30, 5.37).name, "mediterranean", "Marseille");
+        assert_eq!(Style::at(48.86, 2.35).name, "temperate", "Paris");
+        assert_eq!(Style::at(-2.17, -79.86).name, "latin");
+        assert_eq!(Style::at(4.93, -52.33).name, "temperate", "Cayenne is France");
+    }
+
+    #[test]
+    fn sheds_are_grey_and_flat_wherever_they_are() {
+        let (wall, _, roof) = look(&tags(&[("building", "warehouse")]), Style::at(59.33, 18.07), 3, &house(), 80.0);
+        assert!(SHED_WALLS.contains(&wall));
+        assert_eq!(roof, Roof::Flat);
+    }
+
+    #[test]
+    fn a_tagged_hipped_roof_on_an_odd_outline_becomes_a_pyramid_or_flat() {
+        let hexagon: Vec<(f64, f64)> = (0..6).map(|k| (k as f64 * std::f64::consts::TAU / 6.0).sin_cos()).map(|(s, c)| (6.0 * c, 6.0 * s)).collect();
+        assert_eq!(look(&tags(&[("roof:shape", "hipped")]), &TEMPERATE, 1, &hexagon, 94.0).2, Roof::Pyramidal);
+        let ell = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (4.0, 4.0), (4.0, 10.0), (0.0, 10.0)];
+        assert_eq!(look(&tags(&[("roof:shape", "hipped")]), &TEMPERATE, 1, &ell, 64.0).2, Roof::Flat);
+    }
+
+    #[test]
+    fn colours_parse_by_name_and_hex() {
+        assert_eq!(parse_colour("#ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(parse_colour("#fff"), Some([1.0, 1.0, 1.0]));
+        assert_eq!(parse_colour("Light Grey"), parse_colour("lightgrey"));
+        assert_eq!(parse_colour("sky-ish"), None);
     }
 }

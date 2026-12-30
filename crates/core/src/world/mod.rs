@@ -31,6 +31,7 @@ mod roads;
 mod roadside;
 mod scenery;
 mod structures;
+mod styles;
 mod surface;
 mod trees;
 mod tropics;
@@ -54,6 +55,7 @@ pub use paint::{paint_of, Paint};
 pub use roadside::{RoadsidePlan, Stretch};
 pub use scenery::{route_structures, Area, AreaKind, Crossing, Deck, Overbridge, Road, RoadKind, Scene, Scenery, SceneryCounts, Waterway, WaterwayKind};
 pub use structures::Structures;
+pub use styles::{parse_colour, Roof, Style, Tags as BuildingTags};
 pub use surface::{
     highway_marked, highway_width, hiking_grade, is_trail, mtb_grade, parse_ways, runs as surface_runs, smooth_widths, tagged_width, way_query, MappedWay, Surface, Trail, DOUBLE_YELLOW, FORD,
     ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, ONEWAY_SHOULDER, ONEWAY_SHOULDER_RIGHT, SINGLETRACK, SINGLETRACK_WIDTH, SOLID_YELLOW, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW, YELLOW_SHOULDERS,
