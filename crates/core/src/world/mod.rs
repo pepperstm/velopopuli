@@ -17,6 +17,7 @@
 mod barriers;
 mod berms;
 mod buildings;
+mod country;
 mod dem;
 mod fields;
 mod fords;
@@ -25,6 +26,7 @@ mod landmarks;
 mod mesh;
 mod mvt;
 mod opendata;
+mod paint;
 mod roads;
 mod roadside;
 mod scenery;
@@ -39,6 +41,7 @@ pub use barriers::{
     POLE as BARRIER_POLE, SECTION_M as BARRIER_SECTION_M, TOWER as BARRIER_TOWER, WATER_TOWER as BARRIER_WATER_TOWER,
 };
 pub use buildings::{overpass_query, parse_overpass, BuildingMesh, Buildings, Footprint};
+pub use country::{country_at, Continent, Country};
 pub use dem::{align_dem, align_dem_with, Dem, TILE};
 pub use fields::{parse_boundaries, Boundary, MappedBoundary};
 pub use fords::{FORD_DEPTH, FORD_MAX_SPEED, FORD_REACH, FORD_ROLLING};
@@ -47,12 +50,13 @@ pub use landmarks::{landmarks, Landmark};
 pub use mesh::TriMesh;
 pub use mvt::{corridor_tiles, parse_building_tile, parse_tile, route_corridor, Label, MapTile, MAP_ZOOM};
 pub use opendata::{extras_query, parse_extras, parse_map_features, Cycleway, OpenData, OpenScene, PowerLine, Seen, SEEN_LAMP, SEEN_POLE};
+pub use paint::{paint_of, Paint};
 pub use roadside::{RoadsidePlan, Stretch};
 pub use scenery::{route_structures, Area, AreaKind, Crossing, Deck, Overbridge, Road, RoadKind, Scene, Scenery, SceneryCounts, Waterway, WaterwayKind};
 pub use structures::Structures;
 pub use surface::{
     highway_marked, highway_width, hiking_grade, is_trail, mtb_grade, parse_ways, runs as surface_runs, smooth_widths, tagged_width, way_query, MappedWay, Surface, Trail, DOUBLE_YELLOW, FORD,
-    ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, SINGLETRACK, SINGLETRACK_WIDTH, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW,
+    ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, ONEWAY_SHOULDER, ONEWAY_SHOULDER_RIGHT, SINGLETRACK, SINGLETRACK_WIDTH, SOLID_YELLOW, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW, YELLOW_SHOULDERS,
 };
 pub use trees::{
     sprite_frame, tree_model, Climate as TreeClimate, BIRCH, BROADLEAF, BUSH, COLUMN, FAN_PALM, KINDS as TREE_KINDS, PALM, PINE, RAIN_TREE, SPRITES_FROM, SPRITE_SPREAD, SPRUCE, TREE_FLOATS,
@@ -821,21 +825,12 @@ impl World {
             })
             .enumerate()
             .map(|(i, look)| match self.roadside.as_ref() {
-                // In the Americas the centre line is yellow: a divided road's carriageway has it
-                // along the edge next to the median (its left, unless the other carriageway is
-                // on the rider's right), a country road a double line, any other a broken one.
-                Some(p) if p.americas && look == Surface::Asphalt as u8 => {
-                    if p.median.get(i).is_some_and(Option::is_some) {
-                        if p.median_side.get(i).is_some_and(|&s| s > 0.0) {
-                            ONEWAY_AMERICAS_RIGHT
-                        } else {
-                            ONEWAY_AMERICAS
-                        }
-                    } else if p.stretch.get(i) == Some(&Stretch::Rural) {
-                        DOUBLE_YELLOW
-                    } else {
-                        YELLOW
-                    }
+                // A main road takes its country's paint (`paint.rs`): yellow centre lines in
+                // the Americas and Norway, yellow shoulders in Ireland, and so on.
+                Some(p) if look == Surface::Asphalt as u8 => {
+                    let median = p.median.get(i).copied().flatten().map(|_| p.median_side.get(i).copied().unwrap_or(-1.0));
+                    let paint = p.paint.get(i).copied().unwrap_or(Paint::White);
+                    paint::look(paint, median, p.stretch.get(i) == Some(&Stretch::Rural), p.no_passing.get(i).copied().unwrap_or(false)).unwrap_or(look)
                 }
                 _ => look,
             })

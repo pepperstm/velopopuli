@@ -6,7 +6,7 @@ use std::sync::Arc;
 use velopopuli_core::gpx::{build_route, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::types::Course;
 use velopopuli_core::world::{
-    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
+    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Paint, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
     BARRIER_JERSEY, BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
 };
 
@@ -144,7 +144,8 @@ mod climate {
         assert_eq!(tropical_weight(0.2, 2800.0), 0.0); // Quito
         let edge = tropical_weight(23.0, 10.0);
         assert!(edge > 0.0 && edge < 1.0, "edge of the tropics: {edge}");
-        assert!(in_americas(-79.87) && !in_americas(2.8) && !in_americas(-10.0));
+        assert!(in_americas(-2.17, -79.87) && !in_americas(41.9, 2.8) && !in_americas(38.7, -9.1));
+        assert!(!in_americas(4.93, -52.33), "Cayenne is in France");
     }
 
     #[test]
@@ -194,7 +195,7 @@ mod stretches {
         assert!(m > 4.0 && m < 11.0, "median {m}");
         assert_eq!(p.median_side[at(&route, 500.0)], 1.0);
         assert!(p.median[at(&route, 2250.0)].is_none());
-        assert!(p.tropical && p.americas);
+        assert!(p.tropical && p.paint.iter().all(|&q| q == Paint::YellowCentre { median: true }));
     }
 
     #[test]

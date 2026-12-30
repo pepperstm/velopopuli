@@ -68,6 +68,8 @@ crates/core/        Pure Rust, no I/O, fully unit-tested (tests in crates/core/t
                     barriers.rs: race barriers; landmarks.rs: signs, summits, POIs; trees.rs: the six tree models,
                     which kind grows where, and where trees turn into sprites
                     fields.rs: hedges, walls and fences, mapped and made up by region
+                    country.rs: which country a point is in (built-in borders), traffic side
+                    paint.rs: each country's road paint (sourced), no-overtaking bends
                     tropics.rs: where the lowland tropics and the Americas are; roadside.rs: stretch kinds (avenue,
                     periurban, rural, town), tropical props, median palms, estate walls, and what a road ride changes
 crates/relay/       Group-ride relay (lib + bin `velopopuli-relay`, WebSocket, port 47800, stateless)
