@@ -136,6 +136,22 @@ In hedge country, lanes up to 6 m wide and below 260 m run between **hedge banks
 - **Out at sea:** a point outside every country but within about 2 km of one takes the nearest (a coast road just outside the simplified coastline, a pier). Further out it is in no country, and gets the defaults.
 - **Cost:** the borders are read the first time a place is looked up. A lookup tests only the outlines whose box holds the point, and only their edges in its band of latitude.
 
+## Road paint by country
+
+[`paint.rs`](../../crates/core/src/world/paint.rs): the route's main-road tarmac (`Surface::Asphalt`) takes the paint of the country under each stretch, looked up every 250 m, so a ride over a border changes paint where it crosses. Every rule quotes Wikipedia's "Road surface marking"; countries it doesn't cover keep white lines, the European norm it gives.
+
+| `Paint` | Where | Two-way road | One carriageway of a divided road |
+|---|---|---|---|
+| `White` | Everywhere else, and Chile and Venezuela | White (`asphalt`) | White |
+| `YellowCentre { median: true }` | The US, Canada, Norway, and the rest of the Americas | Broken yellow (`YELLOW`), double in the country (`DOUBLE_YELLOW`) | Yellow along the median edge (`ONEWAY_AMERICAS`, `_RIGHT`) |
+| `YellowCentre { median: false }` | South Korea | As above | White |
+| `YellowNoPassing` | Finland, Japan, New Zealand, the Philippines, Argentina, Uruguay | White, solid yellow where overtaking is banned (`SOLID_YELLOW`) | White |
+| `YellowShoulders` | Ireland, Israel | Yellow edges, white centre (`YELLOW_SHOULDERS`) | Yellow along the outer edge (`ONEWAY_SHOULDER`, `_RIGHT`) |
+
+- **No overtaking** can't be read from the map, so it is drawn on bends: where the road turns more than 20° within 100 m (`paint::no_passing`). Crests aren't counted. Judgement calls.
+- **Not drawn:** Chile's yellow lines on snowy roads, the colours of lines between lanes going the same way, and the map's other roads, whose centre lines stay white (they share one texture, `waysTexture`). Lanes and streets without a centre line (`UNMARKED`) keep white edges everywhere.
+- **Adding a country:** find what a source says, add it to `paint_of` with the quote, and a case to `tests/paint.rs`. A new kind of paint needs a look in `surface.rs`, its texture in `surfaces.ts` (in the same order) and its name in the native renderer's match.
+
 ## Barriers
 
 [`barriers.rs`](../../crates/core/src/world/barriers.rs): crowd barriers along both sides of the route, as if the road were closed for a race. They set the road being ridden apart from the map's road network. Sections are 2.5 m long, set back 0.55 m from the road's edge. On bends tighter than 30 m radius (hairpins) they become netting fences. There are none on bridges (they have parapets), in tunnels, along trails or at a velodrome. `ride_barriers` returns `[x, y, z, yaw, distance, look, pitch]` per section, and the page draws only those near the rider.
@@ -183,5 +199,5 @@ In the lowland tropics the world follows its own rules, all switched by [`tropic
 - **Trees** ([`trees.rs`](../../crates/core/src/world/trees.rs)): three more kinds, `PALM`, `FAN_PALM` and `RAIN_TREE`. `Climate::kind_at` picks among them with the tropical weight and passes the rest of `roll` on to the temperate mix, so a weight of 0 changes nothing.
 - **The plan** ([`roadside.rs`](../../crates/core/src/world/roadside.rs), `plan`, once per ride from `World::with_roadside`): per route sample, whether the route is one carriageway of a divided road (another one-way street or main road alongside, nearly parallel, its centre 1–40 m beyond the route's edge for at least 60 m; on an out-and-back ride, the route's own return leg). The route's own road must be mapped one-way there too (`Scene::route_oneway`): from shape alone, hairpins stacked close together and an out-and-back on a two-way road look divided, the median's width and side, and whether it is built up (six buildings within 150 m, or housing or commercial land use within 120 m). From those, each stretch is an `Avenue`, `Periurban`, `Rural` or `Town`, smoothed over 200 m. A route as a whole is tropical by its latitude and its median height, so a highland route in the tropics keeps the temperate roadside.
 - **Props** (`roadside::props`, drawn by the barrier instancing as more `look`s, so both renderers have them): double lamps down an avenue's median every 38 m, single lamps along a town street, New Jersey sections down an open divided road, never on a bridge, in a tunnel, on a trail or in a side street. Palms and bushes down the median and along an avenue's outer side go in the chunk's tree list (`median_plants`). Cream walls along the edge of housing land use that faces the road (`walls`, drawn by `fields::draw` with `Stone::Plaster`).
-- **Paint** (`World::road`): in the Americas a marked asphalt look becomes `YELLOW`, `DOUBLE_YELLOW` (rural) or, on a divided road's carriageway, `ONEWAY_AMERICAS` (yellow along the rider's left, next to the median) or `ONEWAY_AMERICAS_RIGHT` (the other carriageway on the rider's right). The textures are drawn by the page's `surfaces.ts` and handed to the native renderer with the others.
+- **Paint** (`World::road`): by country, on every route, not only tropical ones. See [Road paint by country](#road-paint-by-country).
 - **Land use:** the vector tiles' `residential`, `commercial` and `retail` land become `AreaKind::Residential` and `AreaKind::Commercial`, which is why `SCENERY_FORMAT` is 5.

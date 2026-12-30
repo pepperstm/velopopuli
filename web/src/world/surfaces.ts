@@ -6,7 +6,10 @@ import * as THREE from 'three'
  * then 6, the planks of a log bridge on a trail; 7, singletrack, a narrow earth trail; 8, the stones of a ford's bed; 9, a velodrome's
  * track, its inside at the right; then, in the Americas, 10, a broken yellow centre line; 11, a double
  * yellow one; 12, a divided road's carriageway, yellow along its left edge, which is the texture's right;
- * 13, the same with the median on the rider's right, so yellow along the texture's left). Across: the gravel shoulder on the outer 20/256ths
+ * 13, the same with the median on the rider's right, so yellow along the texture's left; then, by
+ * country (`paint.rs`), 14, a solid yellow centre line where overtaking is banned; 15, yellow
+ * shoulders and a broken white centre line; 16, a divided road's carriageway with a yellow shoulder
+ * along its right edge (the texture's left); 17, the same along its left edge). Across: the gravel shoulder on the outer 20/256ths
  * each side (stretched down the embankment), the surface between. Along: 12 m per repeat.
  *
  * In the order of the road looks Rust sends (`Surface as u8`, then `UNMARKED`, the trail
@@ -26,7 +29,11 @@ export const SURFACES = [
   'yellow',
   'double-yellow',
   'oneway-americas',
-  'oneway-americas-right'
+  'oneway-americas-right',
+  'solid-yellow',
+  'yellow-shoulders',
+  'oneway-shoulder',
+  'oneway-shoulder-right'
 ] as const
 
 /** Deterministic noise, so both renderers get the same picture. */
@@ -82,7 +89,17 @@ function tarmac(rnd: () => number): [HTMLCanvasElement, CanvasRenderingContext2D
 
 function draw(surface: number): HTMLCanvasElement {
   // The same grain on tarmac with and without a centre line, so the change shows only in the paint.
-  const plainTarmac = ['lane', 'yellow', 'double-yellow', 'oneway-americas', 'oneway-americas-right'].includes(SURFACES[surface])
+  const plainTarmac = [
+    'lane',
+    'yellow',
+    'double-yellow',
+    'oneway-americas',
+    'oneway-americas-right',
+    'solid-yellow',
+    'yellow-shoulders',
+    'oneway-shoulder',
+    'oneway-shoulder-right'
+  ].includes(SURFACES[surface])
   const rnd = random(17 + (plainTarmac ? 0 : surface) * 101)
   switch (SURFACES[surface] ?? 'asphalt') {
     case 'track': {
@@ -293,6 +310,32 @@ function draw(surface: number): HTMLCanvasElement {
         ctx.fillStyle = yellow
         ctx.fillRect(121, 0, 4, 256)
         ctx.fillRect(131, 0, 4, 256)
+      } else {
+        ctx.fillStyle = white
+        ctx.fillRect(126, 0, 4, 128)
+      }
+      return c
+    }
+    case 'solid-yellow':
+    case 'yellow-shoulders':
+    case 'oneway-shoulder':
+    case 'oneway-shoulder-right': {
+      // Paint by country (`paint.rs`): a solid yellow centre line where yellow means no
+      // overtaking; yellow shoulders (the outer edges) where those are yellow, on a two-way
+      // road or one carriageway of a divided road. The texture's left edge is the rider's right.
+      const [c, ctx] = tarmac(rnd)
+      const yellow = '#e3b324'
+      const white = '#e8e8e2'
+      const name = SURFACES[surface]
+      const yellowRight = name === 'yellow-shoulders' || name === 'oneway-shoulder'
+      const yellowLeft = name === 'yellow-shoulders' || name === 'oneway-shoulder-right'
+      ctx.fillStyle = yellowRight ? yellow : white
+      ctx.fillRect(25, 0, 4, 256)
+      ctx.fillStyle = yellowLeft ? yellow : white
+      ctx.fillRect(227, 0, 4, 256)
+      if (name === 'solid-yellow') {
+        ctx.fillStyle = yellow
+        ctx.fillRect(126, 0, 4, 256)
       } else {
         ctx.fillStyle = white
         ctx.fillRect(126, 0, 4, 128)

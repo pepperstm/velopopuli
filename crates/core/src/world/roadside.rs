@@ -5,7 +5,7 @@
 //! The kinds come only from the map: whether the route runs on one carriageway of a divided
 //! road (another one-way carriageway close beside it, nearly parallel) and whether buildings
 //! stand nearby. Nothing here changes a route outside the tropics: the rules that use the
-//! plan look at `tropical` and `americas` first. (Road ride pavements use the plan on every
+//! plan look at `tropical` first. (Road ride pavements use the plan on every
 //! route, through `Scene::add_pavements`.)
 //!
 //! Where the numbers come from: vacagrande tuned them by eye against one real route, Plaza Lagos
@@ -15,14 +15,15 @@
 //! European one such as Sa Calobra, which must come out unchanged. Other tropical places may
 //! well want different values. The flow: `World::with_roadside` calls `plan` once per ride;
 //! `props`, `median_plants` and `walls` read the plan as chunks are built; `World::road` reads
-//! it for the yellow paint.
+//! it with `paint` for the country's road paint (`paint.rs`).
 
 use std::collections::HashMap;
 
 use super::buildings::Buildings;
+use super::paint::{no_passing, paint_along, Paint};
 use super::scenery::Scene;
 use super::surface::{runs, tidy};
-use super::tropics::{in_americas, tropical_weight};
+use super::tropics::tropical_weight;
 use super::ROAD_WIDTH;
 use crate::gpx::Route;
 use crate::types::Course;
@@ -51,8 +52,10 @@ pub struct RoadsidePlan {
     pub median_side: Vec<f64>,
     /// In the lowland tropics.
     pub tropical: bool,
-    /// In the Americas.
-    pub americas: bool,
+    /// How the country under each sample paints its roads (`paint.rs`).
+    pub paint: Vec<Paint>,
+    /// Where overtaking would be marked as banned, per sample (`paint::no_passing`).
+    pub no_passing: Vec<bool>,
     /// What the rider chose: a closed race or a road ride.
     pub course: Course,
 }
@@ -221,7 +224,7 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
     let mut heights: Vec<f64> = route.ele.iter().map(|&e| e as f64).collect();
     heights.sort_by(f64::total_cmp);
     let typical = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
-    RoadsidePlan { stretch, median, median_side, tropical: tropical_weight(route.lat0.abs(), typical) > 0.5, americas: in_americas(route.lat0, route.lon0), course }
+    RoadsidePlan { stretch, median, median_side, tropical: tropical_weight(route.lat0.abs(), typical) > 0.5, paint: paint_along(route), no_passing: no_passing(route), course }
 }
 
 // The props' sizes and spacings below are judgement calls, matched by eye to the test route's

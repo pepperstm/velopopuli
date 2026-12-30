@@ -9,7 +9,7 @@ In the lowland tropics (within about 23.5° of the equator and below about 1,200
 - **Divided roads out of town:** a concrete median barrier runs down the middle.
 - **Town streets:** single-arm lamps along the right.
 - **Housing estates:** a cream wall runs along the edge of an estate that faces the road.
-- **Road paint in the Americas:** a yellow line down the middle of two-way roads (a double one on country roads), and along the left edge of a divided road's carriageway. This is on every route in the Americas, in the tropics or not.
+- **Road paint in the Americas:** a yellow line down the middle of two-way roads (a double one on country roads), and along the left edge of a divided road's carriageway. Road paint follows the country on every route, in the tropics or not (Norway is yellow too, Ireland has yellow shoulders, and so on; see [[Routes and the map|Routes-and-the-map#the-road-you-ride]]).
 
 Real street lamps, power lines, cycle lanes and median barriers from the map are drawn on every route, in the tropics or not. Where the map has them, the made-up lamps and median barriers above give way to the real ones.
 

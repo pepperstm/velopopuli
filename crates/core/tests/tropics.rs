@@ -6,7 +6,7 @@ use std::sync::Arc;
 use velopopuli_core::gpx::{build_route, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::types::Course;
 use velopopuli_core::world::{
-    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
+    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Paint, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
     BARRIER_JERSEY, BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
 };
 
@@ -195,7 +195,7 @@ mod stretches {
         assert!(m > 4.0 && m < 11.0, "median {m}");
         assert_eq!(p.median_side[at(&route, 500.0)], 1.0);
         assert!(p.median[at(&route, 2250.0)].is_none());
-        assert!(p.tropical && p.americas);
+        assert!(p.tropical && p.paint.iter().all(|&q| q == Paint::YellowCentre { median: true }));
     }
 
     #[test]

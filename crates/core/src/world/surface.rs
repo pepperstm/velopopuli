@@ -223,6 +223,16 @@ pub const ONEWAY_AMERICAS: u8 = 12;
 /// …or the same with the other carriageway on the rider's right (a route drawn along the left-hand
 /// carriageway), so the yellow line is along its right edge, still next to the median (#99 review).
 pub const ONEWAY_AMERICAS_RIGHT: u8 = 13;
+/// …or, where yellow means no overtaking (`paint.rs`), a solid yellow centre line,
+pub const SOLID_YELLOW: u8 = 14;
+/// …or, where the shoulders are yellow (Ireland, Israel), a broken white centre line and yellow
+/// edge lines,
+pub const YELLOW_SHOULDERS: u8 = 15;
+/// …one carriageway of a divided road there: yellow along the outer edge (its right, away from
+/// the median), white along the median, a broken white lane line,
+pub const ONEWAY_SHOULDER: u8 = 16;
+/// …or the same with the median on the rider's right, so the yellow is along its left edge.
+pub const ONEWAY_SHOULDER_RIGHT: u8 = 17;
 /// Earth trails narrower than this are singletrack; the off-map dirt track (3 m) is wider.
 pub const SINGLETRACK_WIDTH: f64 = 2.5;
 

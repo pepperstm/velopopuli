@@ -102,6 +102,7 @@ Your route is a closed road, lined with crowd barriers like a race. It has the r
 
 - **Surface:** tarmac, concrete, cobbles, gravel or dirt. You can feel it: rougher surfaces are slower and make the trainer harder (see [[Riding#the-road-surface]]).
 - **Width:** a wide main road, a village street or a narrow lane, as it is on the map.
+- **Paint:** main roads are painted the way the country paints them: yellow centre lines in the Americas, Norway and South Korea; yellow shoulders in Ireland and Israel; solid yellow on the bends in countries where yellow means no overtaking (Finland, Japan, New Zealand, the Philippines, Argentina and Uruguay); white elsewhere. Ride over a border and the paint changes where you cross.
 - **Off-road:** paths, bridleways and mountain-bike trails become narrow earth trails without barriers. The HUD shows a trail's difficulty grade, from S0 (easy) to S5 and up, where the map has one. Tight turns on graded trails are banked. Where a trail crosses a stream with no bridge, you ride through the ford.
 
 If a road's surface or width is wrong, it's usually wrong on the map. See the [[FAQ]].
