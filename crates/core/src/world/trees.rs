@@ -1,10 +1,14 @@
 //! Trees: a handful of kinds, each one shared low-poly model drawn many times over, and
 //! which kind grows where.
 //!
-//! The mix follows altitude and latitude: conifers towards the tree line and in the north,
-//! broadleaf woods in temperate lowlands, umbrella pines and cypresses in the south. Woods
-//! grow in stands (a spruce plantation, a beech wood) rather than as a random mixture.
+//! The mix follows the climate and continent first (`Climate::regional`: deserts, steppe, the
+//! Mediterranean climates, Australia, the African savanna, tropical and subtropical Asia), and
+//! otherwise altitude and latitude: conifers towards the tree line and in the north, broadleaf
+//! woods in temperate lowlands, umbrella pines and cypresses in the south. Woods grow in stands
+//! (a spruce plantation, a beech wood) rather than as a random mixture.
 
+use super::climate::Koppen;
+use super::country::{Continent, Country};
 use super::height::{fbm, hash2, smoothstep};
 use super::mesh::TriMesh;
 
@@ -26,7 +30,19 @@ pub const PALM: u8 = 6;
 pub const FAN_PALM: u8 = 7;
 /// A rain tree (samán) or fig: a short thick trunk under a very wide, flat crown.
 pub const RAIN_TREE: u8 = 8;
-pub const KINDS: usize = 9;
+/// Eucalyptus (gum tree): a tall pale trunk and a thin, open, grey-green crown high up.
+pub const EUCALYPTUS: u8 = 9;
+/// Umbrella acacia, as on the savanna: a short forked trunk under a wide flat crown.
+pub const ACACIA: u8 = 10;
+/// Olive (and holm oak): a short thick trunk and a round silvery crown.
+pub const OLIVE: u8 = 11;
+/// A columnar cactus with two arms (saguaro, cardón).
+pub const CACTUS: u8 = 12;
+/// Dry scrub: low, grey-olive, sparse.
+pub const DRY_SHRUB: u8 = 13;
+/// A clump of bamboo: thin tall stems with feathery tops.
+pub const BAMBOO: u8 = 14;
+pub const KINDS: usize = 15;
 
 /// Numbers per tree in a chunk's list: x, y, z, yaw, width scale, height scale, kind, shade.
 pub const TREE_FLOATS: usize = 8;
@@ -199,6 +215,82 @@ pub fn tree_model(kind: u8) -> TriMesh {
             clump(&mut m, [-2.6, 6.2, -1.2], [3.8, 1.3, 3.8], leaf, 15);
             clump(&mut m, [0.5, 6.9, -0.4], [3.0, 1.0, 3.0], light, 16);
         }
+        // The six below were added with the climates (`climate.rs`). Their shapes and colours are
+        // judgement calls, made to read as the plant from the saddle, like the others.
+        EUCALYPTUS => {
+            frustum(&mut m, 0.0, 6.0, (0.32, 0.22), 6, linear([0.80, 0.77, 0.68]));
+            frustum(&mut m, 5.9, 4.5, (0.22, 0.12), 5, linear([0.74, 0.70, 0.62]));
+            let (leaf, light) = (linear([0.40, 0.48, 0.38]), linear([0.47, 0.55, 0.43]));
+            clump(&mut m, [0.6, 10.6, 0.2], [2.2, 1.5, 2.0], leaf, 17);
+            clump(&mut m, [-1.6, 9.2, -0.6], [1.6, 1.2, 1.5], light, 18);
+            clump(&mut m, [1.4, 8.4, -1.2], [1.3, 1.0, 1.3], leaf, 19);
+            clump(&mut m, [-0.4, 12.0, 0.8], [1.4, 1.0, 1.3], light, 20);
+        }
+        ACACIA => {
+            let bark = linear([0.36, 0.30, 0.24]);
+            frustum(&mut m, 0.0, 2.2, (0.24, 0.18), 5, bark);
+            // Two limbs forking up and out: offset stubs under each side of the crown.
+            for (x, z) in [(0.9, 0.3), (-0.8, -0.4)] {
+                let mut limb = TriMesh::default();
+                frustum(&mut limb, 2.0, 2.0, (0.13, 0.09), 5, bark);
+                for p in limb.positions.chunks_mut(3) {
+                    let up = (p[1] as f64 - 2.0).max(0.0) / 2.0;
+                    p[0] += (x * up) as f32;
+                    p[2] += (z * up) as f32;
+                }
+                m.append(&limb);
+            }
+            let (leaf, light) = (linear([0.38, 0.46, 0.22]), linear([0.44, 0.52, 0.25]));
+            clump(&mut m, [0.2, 4.4, 0.0], [4.2, 0.65, 3.8], leaf, 21);
+            clump(&mut m, [1.4, 4.7, 0.6], [2.4, 0.45, 2.2], light, 22);
+        }
+        OLIVE => {
+            frustum(&mut m, 0.0, 1.7, (0.42, 0.30), 6, linear([0.42, 0.38, 0.32]));
+            let (leaf, light) = (linear([0.48, 0.54, 0.40]), linear([0.56, 0.62, 0.47]));
+            clump(&mut m, [0.0, 3.2, 0.0], [2.4, 1.7, 2.4], leaf, 23);
+            clump(&mut m, [1.0, 3.8, 0.6], [1.5, 1.1, 1.5], light, 24);
+            clump(&mut m, [-1.1, 3.6, -0.7], [1.5, 1.2, 1.5], leaf, 25);
+        }
+        CACTUS => {
+            let (green, dark) = (linear([0.36, 0.47, 0.30]), linear([0.31, 0.42, 0.27]));
+            frustum(&mut m, 0.0, 6.4, (0.34, 0.30), 8, green);
+            clump(&mut m, [0.0, 6.4, 0.0], [0.30, 0.22, 0.30], green, 26);
+            // Arms: an elbow out from the trunk, then upright.
+            for (x, from, height) in [(0.95, 2.6, 2.4), (-0.85, 3.3, 1.9)] {
+                clump(&mut m, [x / 2.0, from, 0.0], [x.abs() / 2.0 + 0.2, 0.24, 0.24], dark, 27);
+                let mut arm = TriMesh::default();
+                frustum(&mut arm, from, height, (0.24, 0.21), 7, dark);
+                for p in arm.positions.chunks_mut(3) {
+                    p[0] += x as f32;
+                }
+                m.append(&arm);
+                clump(&mut m, [x, from + height, 0.0], [0.21, 0.16, 0.21], dark, 28);
+            }
+        }
+        DRY_SHRUB => {
+            let (leaf, light) = (linear([0.48, 0.46, 0.33]), linear([0.55, 0.52, 0.38]));
+            clump(&mut m, [0.0, 0.85, 0.0], [1.1, 0.85, 1.0], leaf, 29);
+            clump(&mut m, [0.7, 0.55, 0.4], [0.7, 0.55, 0.7], light, 30);
+            clump(&mut m, [-0.6, 0.5, -0.5], [0.6, 0.5, 0.6], leaf, 31);
+        }
+        BAMBOO => {
+            let stem = linear([0.55, 0.58, 0.30]);
+            let (leaf, light) = (linear([0.34, 0.50, 0.20]), linear([0.40, 0.56, 0.24]));
+            for k in 0..7 {
+                let a = k as f64 / 7.0 * std::f64::consts::TAU;
+                let (x, z, tall) = (a.sin() * 0.7, a.cos() * 0.7, 7.5 + hash2(32, k) * 3.0);
+                let mut cane = TriMesh::default();
+                frustum(&mut cane, 0.0, tall, (0.07, 0.04), 4, stem);
+                // Leaning out a little towards the top.
+                for p in cane.positions.chunks_mut(3) {
+                    let t = p[1] as f64 / tall;
+                    p[0] += (x * (1.0 + t)) as f32;
+                    p[2] += (z * (1.0 + t)) as f32;
+                }
+                m.append(&cane);
+                clump(&mut m, [x * 2.0, tall - 1.6, z * 2.0], [1.1, 2.2, 1.1], if k % 2 == 0 { leaf } else { light }, 33 + k);
+            }
+        }
         _ => {
             let leaf = linear([0.3, 0.44, 0.2]);
             clump(&mut m, [0.0, 0.85, 0.0], [1.5, 1.05, 1.5], leaf, 10);
@@ -208,6 +300,59 @@ pub fn tree_model(kind: u8) -> TriMesh {
     m
 }
 
+/// Which part of the world's plant life a place belongs to: the same climate grows different
+/// plants on different continents (eucalyptus in Australia, cacti in the Americas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flora {
+    Australian,
+    African,
+    American,
+    Asian,
+    /// Europe, the Pacific islands and New Zealand, and the sea.
+    Other,
+}
+
+impl Flora {
+    pub fn of(country: Option<&Country>) -> Flora {
+        match country {
+            Some(c) if c.code() == "AU" => Flora::Australian,
+            Some(c) => match c.continent {
+                Continent::Africa => Flora::African,
+                Continent::NorthAmerica | Continent::SouthAmerica => Flora::American,
+                Continent::Asia => Flora::Asian,
+                _ => Flora::Other,
+            },
+            None => Flora::Other,
+        }
+    }
+}
+
+/// A mix of kinds and their shares, adding up to 1.
+type Mix = &'static [(u8, f64)];
+
+// The mixes by climate and flora. Which plants are typical of each comes from general knowledge
+// of the biomes (Köppen's classes are defined by temperature and rainfall, not plants); the shares
+// are judgement calls, and so is drawing a plant as its nearest model (mesquite as an acacia,
+// holm oak as an olive, juniper as a column). Safe to tune.
+const AUSTRALIAN_DRY: Mix = &[(DRY_SHRUB, 0.6), (EUCALYPTUS, 0.4)];
+const AUSTRALIAN_WOOD: Mix = &[(EUCALYPTUS, 0.85), (BUSH, 0.15)];
+const AUSTRALIAN_OPEN: Mix = &[(EUCALYPTUS, 0.6), (DRY_SHRUB, 0.25), (BUSH, 0.15)];
+const AMERICAN_HOT_DESERT: Mix = &[(DRY_SHRUB, 0.55), (CACTUS, 0.35), (ACACIA, 0.1)];
+const COLD_DESERT: Mix = &[(DRY_SHRUB, 0.85), (COLUMN, 0.15)];
+const OLD_WORLD_HOT_DESERT: Mix = &[(DRY_SHRUB, 0.65), (ACACIA, 0.25), (PALM, 0.1)];
+const AMERICAN_HOT_STEPPE: Mix = &[(DRY_SHRUB, 0.5), (ACACIA, 0.3), (CACTUS, 0.1), (BUSH, 0.1)];
+const OLD_WORLD_HOT_STEPPE: Mix = &[(ACACIA, 0.45), (DRY_SHRUB, 0.45), (BUSH, 0.1)];
+const COLD_STEPPE: Mix = &[(DRY_SHRUB, 0.5), (PINE, 0.2), (BUSH, 0.15), (BROADLEAF, 0.15)];
+const MEDITERRANEAN_WOOD: Mix = &[(PINE, 0.35), (OLIVE, 0.3), (BROADLEAF, 0.15), (COLUMN, 0.1), (BUSH, 0.1)];
+const MEDITERRANEAN_OPEN: Mix = &[(OLIVE, 0.4), (PINE, 0.2), (COLUMN, 0.15), (BUSH, 0.15), (DRY_SHRUB, 0.1)];
+const AMERICAN_MEDITERRANEAN: Mix = &[(BROADLEAF, 0.4), (DRY_SHRUB, 0.25), (PINE, 0.2), (EUCALYPTUS, 0.15)];
+const CAPE: Mix = &[(DRY_SHRUB, 0.5), (PINE, 0.2), (EUCALYPTUS, 0.15), (BUSH, 0.15)];
+const AFRICAN_SAVANNA: Mix = &[(ACACIA, 0.4), (RAIN_TREE, 0.2), (BROADLEAF, 0.2), (BUSH, 0.1), (PALM, 0.1)];
+const ASIAN_TROPICAL_WOOD: Mix = &[(BROADLEAF, 0.4), (RAIN_TREE, 0.2), (PALM, 0.15), (BAMBOO, 0.15), (BUSH, 0.1)];
+const ASIAN_TROPICAL_OPEN: Mix = &[(RAIN_TREE, 0.3), (PALM, 0.25), (BAMBOO, 0.15), (FAN_PALM, 0.15), (BUSH, 0.15)];
+const ASIAN_SUBTROPICAL: Mix = &[(BROADLEAF, 0.5), (BAMBOO, 0.2), (PINE, 0.2), (BUSH, 0.1)];
+const AMERICAN_SUBTROPICAL: Mix = &[(PINE, 0.45), (BROADLEAF, 0.45), (BUSH, 0.1)];
+
 /// Where trees are growing, for choosing their kinds.
 #[derive(Clone, Copy)]
 pub struct Climate {
@@ -215,13 +360,86 @@ pub struct Climate {
     pub lat: f64,
     /// Height above which no trees grow, metres.
     pub tree_line: f64,
+    /// South of the equator.
+    pub southern: bool,
+    /// The Köppen-Geiger class (`climate.rs`), if known.
+    pub koppen: Option<Koppen>,
+    pub flora: Flora,
 }
 
 impl Climate {
+    /// The mix of plants for the climate and flora, where it differs from the rules below
+    /// (temperate and boreal woods, and the American tropics, which keep those).
+    fn regional(self, wood: bool) -> Option<Mix> {
+        let k = self.koppen?;
+        let (flora, hot) = (self.flora, k.hot());
+        Some(match () {
+            _ if k.0 >= 29 => return None,
+            _ if flora == Flora::Australian && (k.desert() || k.steppe()) => AUSTRALIAN_DRY,
+            _ if flora == Flora::Australian => {
+                if wood {
+                    AUSTRALIAN_WOOD
+                } else {
+                    AUSTRALIAN_OPEN
+                }
+            }
+            _ if k.desert() && !hot => COLD_DESERT,
+            _ if k.desert() && flora == Flora::American => AMERICAN_HOT_DESERT,
+            _ if k.desert() => OLD_WORLD_HOT_DESERT,
+            _ if k.steppe() && !hot => COLD_STEPPE,
+            _ if k.steppe() && flora == Flora::American => AMERICAN_HOT_STEPPE,
+            _ if k.steppe() => OLD_WORLD_HOT_STEPPE,
+            _ if k.mediterranean() && flora == Flora::American => AMERICAN_MEDITERRANEAN,
+            // The Cape's fynbos, not North Africa's olive country.
+            _ if k.mediterranean() && flora == Flora::African && self.southern => CAPE,
+            _ if k.mediterranean() => {
+                if wood {
+                    MEDITERRANEAN_WOOD
+                } else {
+                    MEDITERRANEAN_OPEN
+                }
+            }
+            _ if k.tropical() && flora == Flora::African => AFRICAN_SAVANNA,
+            _ if k.tropical() && flora == Flora::Asian => {
+                if wood {
+                    ASIAN_TROPICAL_WOOD
+                } else {
+                    ASIAN_TROPICAL_OPEN
+                }
+            }
+            _ if k.humid_subtropical() && flora == Flora::Asian => ASIAN_SUBTROPICAL,
+            _ if k.humid_subtropical() && flora == Flora::American => AMERICAN_SUBTROPICAL,
+            _ => return None,
+        })
+    }
+
+    /// How much of the usual scattering of trees outside mapped woods grows here: little in a
+    /// desert, some on the steppe. Judgement calls.
+    pub fn cover(self) -> f64 {
+        match self.koppen {
+            Some(k) if k.desert() => 0.12,
+            Some(k) if k.steppe() => 0.4,
+            _ => 1.0,
+        }
+    }
+
     /// The kind of tree at a point `height` metres up, in a mapped or generated wood
     /// (`wood`) or standing on its own; `roll` and `pick` are the tree's own random numbers
     /// in [0, 1).
     pub fn kind_at(self, (x, z): (f64, f64), height: f64, wood: bool, roll: f64, pick: f64) -> u8 {
+        // The climate's own plants, except near the tree line, where the mountain rules below
+        // take over.
+        let alpine = smoothstep(self.tree_line - 1300.0, self.tree_line - 350.0, height);
+        if let Some(mix) = self.regional(wood).filter(|_| roll >= alpine) {
+            let mut upto = 0.0;
+            for &(kind, share) in mix {
+                upto += share;
+                if pick < upto {
+                    return kind;
+                }
+            }
+            return mix[mix.len() - 1].0;
+        }
         // In the lowland tropics, rain trees, palms and broadleaf evergreens. Outside them the
         // weight is 0 and `roll` passes through unchanged, so nothing below changes. The shares
         // are a judgement call, set by eye on the test route in Ecuador (#96).
@@ -238,8 +456,6 @@ impl Climate {
             return BUSH;
         }
         let roll = if tropic > 0.0 { (roll - tropic) / (1.0 - tropic) } else { roll };
-        // How far towards the tree line (0 in the valley, 1 just below it).
-        let alpine = smoothstep(self.tree_line - 1300.0, self.tree_line - 350.0, height);
         let boreal = smoothstep(52.0, 62.0, self.lat);
         let south = (1.0 - smoothstep(40.0, 46.0, self.lat)) * (1.0 - alpine);
         // Woods come in stands: a few hundred metres of mostly one thing.

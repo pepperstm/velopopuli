@@ -91,6 +91,7 @@ What you ride through is built from real map data:
 
 - **The landscape** is the real one, out to the horizon, so the mountains you see are the ones that are there.
 - **Towns and villages** have their buildings, in the colours and roof shapes of the region (or as mapped, where the map says), and there are village signs, summit boards, cafés, fountains and bike shops by the road.
+- **Trees and plants** follow the climate: olives round the Mediterranean, eucalyptus in Australia, cacti in American deserts, acacias on the savanna, bamboo in Asia, palms in the tropics. Deserts are sparse and dry.
 - **Woods, lakes, rivers, railways and other roads** are where the map puts them. You ride over bridges and through tunnels where the real road does.
 - **Fields** have hedges, stone walls or fences, in the style of the region. In hedge country, such as Devon, narrow lanes run between high hedge banks.
 

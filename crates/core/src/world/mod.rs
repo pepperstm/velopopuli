@@ -17,6 +17,7 @@
 mod barriers;
 mod berms;
 mod buildings;
+mod climate;
 mod country;
 mod dem;
 mod fields;
@@ -42,6 +43,7 @@ pub use barriers::{
     POLE as BARRIER_POLE, SECTION_M as BARRIER_SECTION_M, TOWER as BARRIER_TOWER, WATER_TOWER as BARRIER_WATER_TOWER,
 };
 pub use buildings::{overpass_query, parse_overpass, BuildingMesh, Buildings, Footprint};
+pub use climate::{climate_at, dryness_at, Koppen};
 pub use country::{country_at, Continent, Country};
 pub use dem::{align_dem, align_dem_with, Dem, TILE};
 pub use fields::{parse_boundaries, Boundary, MappedBoundary};
@@ -61,7 +63,8 @@ pub use surface::{
     ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, ONEWAY_SHOULDER, ONEWAY_SHOULDER_RIGHT, SINGLETRACK, SINGLETRACK_WIDTH, SOLID_YELLOW, TIMBER, TRACK, UNMARKED, WAY_TAGS, YELLOW, YELLOW_SHOULDERS,
 };
 pub use trees::{
-    sprite_frame, tree_model, Climate as TreeClimate, BIRCH, BROADLEAF, BUSH, COLUMN, FAN_PALM, KINDS as TREE_KINDS, PALM, PINE, RAIN_TREE, SPRITES_FROM, SPRITE_SPREAD, SPRUCE, TREE_FLOATS,
+    sprite_frame, tree_model, Climate as TreeClimate, Flora, ACACIA as TREE_ACACIA, BAMBOO as TREE_BAMBOO, BIRCH, BROADLEAF, BUSH, CACTUS as TREE_CACTUS, COLUMN, DRY_SHRUB as TREE_DRY_SHRUB,
+    EUCALYPTUS as TREE_EUCALYPTUS, FAN_PALM, KINDS as TREE_KINDS, OLIVE as TREE_OLIVE, PALM, PINE, RAIN_TREE, SPRITES_FROM, SPRITE_SPREAD, SPRUCE, TREE_FLOATS,
 };
 pub use tropics::{in_americas, tropical_weight};
 pub use venue::Venue;
@@ -94,6 +97,8 @@ pub const ROAD_LIFT: f64 = 0.07;
 /// here (see the module note on cost). (woods where there is no map; a
 /// quarter of them as trees in fields and hedges where there is).
 const TREES_PER_CHUNK: i32 = 180;
+/// Parched ground in a dry climate (sRGB): sandy earth with dry grass. Judgement call.
+const DRY_GROUND: [f64; 3] = [0.66, 0.57, 0.40];
 /// A mapped forest is planted on a lattice of 5 m squares (four to a terrain cell); this
 /// share of them get a tree, about 300 a hectare.
 const FOREST_DENSITY: f64 = 0.75;
@@ -312,6 +317,9 @@ impl World {
         if let Some((colour, amount)) = cover {
             mix(colour, amount);
         }
+        // Dry country: grass browned towards bare earth (`climate::dryness_at`).
+        let (lat, lon) = self.route.to_lat_lon(x, z);
+        mix(DRY_GROUND, climate::dryness_at(lat, lon));
         mix([0.5, 0.48, 0.45], steep.max(high * 0.7));
         mix([0.95, 0.96, 1.0], smoothstep(self.tree_line + 1000.0, self.tree_line + 1500.0, height) * (1.0 - steep));
         // A worn verge beside the tarmac; a velodrome's grass is kept right up to the track.
@@ -529,7 +537,15 @@ impl World {
         };
         let mapped = scene.covers(&self.route, x0 + CHUNK / 2.0, z0 + CHUNK / 2.0);
 
-        let climate = trees::Climate { lat: self.route.lat0.abs(), tree_line: self.tree_line };
+        // The climate and flora at the middle of the chunk (`climate.rs`, `trees::Flora`).
+        let (clat, clon) = self.route.to_lat_lon(x0 + CHUNK / 2.0, z0 + CHUNK / 2.0);
+        let climate = trees::Climate {
+            lat: self.route.lat0.abs(),
+            tree_line: self.tree_line,
+            southern: clat < 0.0,
+            koppen: climate::climate_at(clat, clon),
+            flora: trees::Flora::of(country::country_at(clat, clon)),
+        };
         let mut planted: Vec<(u8, [f32; TREE_FLOATS])> = Vec::new();
         // `seed` makes each tree's random numbers; `wood` says whether it stands among others.
         let mut grow = |tx: f64, tz: f64, ty: f64, wood: bool, seed: (i32, i32)| {
@@ -743,6 +759,10 @@ impl World {
             let tz = z0 + hash2(cx.wrapping_mul(29).wrapping_sub(k), cz.wrapping_mul(113).wrapping_add(k * 7)) * CHUNK;
             let wood = fbm(tx / 260.0 + 9.0, tz / 260.0 - 4.0);
             if wood < -0.05 + hash2(k, cx.wrapping_add(cz)) * 0.25 || scene.forest.at(tx, tz) {
+                continue;
+            }
+            // Fewer in a dry climate (`Climate::cover`).
+            if hash2(k.wrapping_mul(13), cx.wrapping_sub(cz)) >= climate.cover() {
                 continue;
             }
             let Some(ty) = plant(tx, tz) else { continue };
