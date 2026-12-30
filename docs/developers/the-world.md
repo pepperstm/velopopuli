@@ -114,7 +114,7 @@ Lit and unlit parts come back separately (`ride_structures`).
 
 ## Fields
 
-[`fields.rs`](../../crates/core/src/world/fields.rs): field boundaries mapped near the route (`barrier=hedge|wall|fence`, queried within 120 m) stand where the map has them. Elsewhere, within 1 km of the route, a pattern of fields is made up in the style of the region (`Region::at`):
+[`fields.rs`](../../crates/core/src/world/fields.rs): field boundaries mapped near the route (`barrier=hedge|wall|fence`, queried within 120 m) stand where the map has them. Elsewhere, within 1 km of the route, a pattern of fields is made up in the style of the region (`Region::at`), decided by the country the route starts in ([Countries](#countries)) and, within the bigger countries, by the boxes the regions were first drawn as:
 
 | Region | Boundaries |
 |---|---|
@@ -126,6 +126,15 @@ Lit and unlit parts come back separately (`ride_structures`).
 | Everywhere | Timber fences in the mountains |
 
 In hedge country, lanes up to 6 m wide and below 260 m run between **hedge banks** with a gateway now and then. Higher up the lanes cross open moor.
+
+## Countries
+
+[`country.rs`](../../crates/core/src/world/country.rs): `country_at(lat, lon)` says which country a point is in, from Natural Earth's 1:10m borders (public domain) built into the app. Each country knows its continent and whether its traffic keeps left (from Wikipedia's "Left- and right-hand traffic"). The regional choices start here: field boundaries (above) and yellow road paint in the Americas (`in_americas`, by continent, so French Guiana, which is France, is white).
+
+- **The data:** `crates/core/data/countries.bin`, about 1 MB, made by [`scripts/countries.py`](../../scripts/countries.py) from Natural Earth's GeoJSON, simplified to about 500 m. The script's header gives the source URL, the command and the file layout. Re-run it to update the borders.
+- **Natural Earth's own choices:** a country's overseas parts belong to it (French Guiana, Réunion and Martinique are France, with France's continent, Europe). A few areas have no ISO code: the parts of Cyprus are taken as CY for traffic rules (they are all left-hand), Guantanamo Bay as US, and the rest (disputed or uninhabited) as no country.
+- **Out at sea:** a point outside every country but within about 2 km of one takes the nearest (a coast road just outside the simplified coastline, a pier). Further out it is in no country, and gets the defaults.
+- **Cost:** the borders are read the first time a place is looked up. A lookup tests only the outlines whose box holds the point, and only their edges in its band of latitude.
 
 ## Barriers
 

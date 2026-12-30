@@ -144,7 +144,8 @@ mod climate {
         assert_eq!(tropical_weight(0.2, 2800.0), 0.0); // Quito
         let edge = tropical_weight(23.0, 10.0);
         assert!(edge > 0.0 && edge < 1.0, "edge of the tropics: {edge}");
-        assert!(in_americas(-79.87) && !in_americas(2.8) && !in_americas(-10.0));
+        assert!(in_americas(-2.17, -79.87) && !in_americas(41.9, 2.8) && !in_americas(38.7, -9.1));
+        assert!(!in_americas(4.93, -52.33), "Cayenne is in France");
     }
 
     #[test]

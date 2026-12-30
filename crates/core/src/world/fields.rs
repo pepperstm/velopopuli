@@ -91,17 +91,25 @@ pub(super) enum Region {
 }
 
 impl Region {
+    /// The boxes of latitude and longitude are the regions as first drawn by eye; the country
+    /// (`country.rs`) keeps each to the countries it was meant for, so the Pas-de-Calais no
+    /// longer gets British hedgerows, nor Estonia Scandinavian fences, nor eastern Turkey and
+    /// northern Iran Europe's open fields.
     pub fn at(lat: f64, lon: f64) -> Region {
+        let country = super::country::country_at(lat, lon);
+        let code = country.map_or("", |c| c.code());
+        let in_europe = country.is_some_and(|c| c.continent == super::country::Continent::Europe);
         let (lat_in, lon_in) = (|lo: f64, hi: f64| lat >= lo && lat < hi, |lo: f64, hi: f64| lon >= lo && lon < hi);
-        if lat_in(49.8, 61.0) && lon_in(-11.0, 2.0) {
+        if matches!(code, "GB" | "IE" | "IM") {
             Region::Hedgerows
-        } else if lat_in(46.5, 49.8) && lon_in(-5.5, 0.5) {
+        } else if lat_in(46.5, 49.8) && lon_in(-5.5, 0.5) && matches!(code, "FR" | "JE" | "GG") {
+            // The Channel Islands were in the box all along, and keep their small hedged fields.
             Region::Bocage
         } else if lat_in(34.0, 44.5) && lon_in(-10.0, 36.0) {
             Region::Mediterranean
-        } else if lat_in(58.0, 72.0) && lon_in(4.0, 32.0) {
+        } else if lat_in(58.0, 72.0) && matches!(code, "NO" | "SE" | "FI") {
             Region::North
-        } else if lat_in(34.0, 72.0) && lon_in(-11.0, 45.0) {
+        } else if lat_in(34.0, 72.0) && lon_in(-11.0, 45.0) && in_europe {
             Region::Continental
         } else {
             Region::Elsewhere
@@ -385,6 +393,20 @@ mod tests {
         assert_eq!(alps.kind(2100.0, 0.5), None);
         assert_eq!(Countryside::new(43.7, 5.5, 2000.0).kind(300.0, 0.3), Some(Boundary::Wall));
         assert_eq!(Region::at(61.0, 10.0), Region::North);
+    }
+
+    #[test]
+    fn regions_keep_to_their_countries() {
+        // Inside the old Britain box, but in France: open fields, not hedgerows.
+        assert_eq!(Region::at(50.6, 1.7), Region::Continental);
+        // Inside the old Scandinavia box, but Estonia.
+        assert_eq!(Region::at(58.38, 26.72), Region::Continental);
+        // Inside the old Europe box, but Iran.
+        assert_eq!(Region::at(38.08, 44.8), Region::Elsewhere);
+        // Northern Ireland and Shetland are still hedge and wall country, Jersey still bocage.
+        assert_eq!(Region::at(54.6, -6.2), Region::Hedgerows);
+        assert_eq!(Region::at(60.3, -1.3), Region::Hedgerows);
+        assert_eq!(Region::at(49.21, -2.13), Region::Bocage);
     }
 
     #[test]

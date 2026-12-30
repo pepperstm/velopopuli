@@ -17,6 +17,7 @@
 mod barriers;
 mod berms;
 mod buildings;
+mod country;
 mod dem;
 mod fields;
 mod fords;
@@ -39,6 +40,7 @@ pub use barriers::{
     POLE as BARRIER_POLE, SECTION_M as BARRIER_SECTION_M, TOWER as BARRIER_TOWER, WATER_TOWER as BARRIER_WATER_TOWER,
 };
 pub use buildings::{overpass_query, parse_overpass, BuildingMesh, Buildings, Footprint};
+pub use country::{country_at, Continent, Country};
 pub use dem::{align_dem, align_dem_with, Dem, TILE};
 pub use fields::{parse_boundaries, Boundary, MappedBoundary};
 pub use fords::{FORD_DEPTH, FORD_MAX_SPEED, FORD_REACH, FORD_ROLLING};

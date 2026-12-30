@@ -221,7 +221,7 @@ pub fn plan(route: &Route, scene: &Scene, buildings: &Buildings, course: Course)
     let mut heights: Vec<f64> = route.ele.iter().map(|&e| e as f64).collect();
     heights.sort_by(f64::total_cmp);
     let typical = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
-    RoadsidePlan { stretch, median, median_side, tropical: tropical_weight(route.lat0.abs(), typical) > 0.5, americas: in_americas(route.lon0), course }
+    RoadsidePlan { stretch, median, median_side, tropical: tropical_weight(route.lat0.abs(), typical) > 0.5, americas: in_americas(route.lat0, route.lon0), course }
 }
 
 // The props' sizes and spacings below are judgement calls, matched by eye to the test route's
