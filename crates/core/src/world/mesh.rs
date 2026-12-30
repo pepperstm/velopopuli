@@ -52,6 +52,14 @@ impl TriMesh {
         self.uvs.extend(uv);
     }
 
+    /// Adds all of another mesh's triangles (for a part built in its own frame and then moved).
+    pub(super) fn append(&mut self, other: &TriMesh) {
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.colors.extend_from_slice(&other.colors);
+        self.uvs.extend_from_slice(&other.uvs);
+    }
+
     pub fn vertices(&self) -> usize {
         self.positions.len() / 3
     }

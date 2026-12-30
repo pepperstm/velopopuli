@@ -6,8 +6,9 @@ use std::sync::Arc;
 use velopopuli_core::gpx::{build_route, RawPoint, Route, M_PER_DEG};
 use velopopuli_core::types::Course;
 use velopopuli_core::world::{
-    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Footprint, GridMesh, OpenData, Paint, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World, BARRIER_FENCE,
-    BARRIER_JERSEY, BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS, TREE_KINDS, YELLOW,
+    in_americas, sprite_frame, tropical_weight, Area, AreaKind, Crossing, Cycleway, Flora, Footprint, GridMesh, OpenData, Paint, Road, RoadKind, Scenery, Stretch, TreeClimate, TriMesh, World,
+    BARRIER_FENCE, BARRIER_JERSEY, BARRIER_LAMP_DOUBLE, BIRCH, CHUNK, COLUMN, DOUBLE_YELLOW, FAN_PALM, ONEWAY_AMERICAS, ONEWAY_AMERICAS_RIGHT, OPEN, PALM, PINE, RAIN_TREE, SPRUCE, TREE_FLOATS,
+    TREE_KINDS, YELLOW,
 };
 
 const SAMBORONDON: (f64, f64) = (-2.07, -79.87);
@@ -150,7 +151,7 @@ mod climate {
 
     #[test]
     fn tropical_mix_has_palms_and_no_conifers() {
-        let c = TreeClimate { lat: 2.0, tree_line: 3524.0 };
+        let c = TreeClimate { lat: 2.0, tree_line: 3524.0, southern: false, koppen: None, flora: Flora::Other };
         let kinds: Vec<u8> = grid(40).map(|(r, p)| c.kind_at((0.0, 0.0), 10.0, false, r, p)).collect();
         let tropical = kinds.iter().filter(|&&k| k == PALM || k == FAN_PALM || k == RAIN_TREE).count();
         assert!(tropical * 2 > kinds.len(), "{tropical} of {} are tropical", kinds.len());
@@ -160,7 +161,7 @@ mod climate {
     #[test]
     fn no_tropical_kinds_outside_the_tropics_or_up_high() {
         for (lat, h) in [(39.8, 10.0), (45.0, 300.0), (0.2, 2800.0)] {
-            let c = TreeClimate { lat, tree_line: 3600.0 - lat * 38.0 };
+            let c = TreeClimate { lat, tree_line: 3600.0 - lat * 38.0, southern: false, koppen: None, flora: Flora::Other };
             for wood in [false, true] {
                 assert!(grid(40).all(|(r, p)| ![PALM, FAN_PALM, RAIN_TREE].contains(&c.kind_at((5.0, 9.0), h, wood, r, p))), "lat {lat}, {h} m, wood {wood}");
             }
@@ -169,7 +170,7 @@ mod climate {
 
     #[test]
     fn new_tree_models_have_their_shapes() {
-        assert_eq!(TREE_KINDS, 9);
+        assert_eq!(TREE_KINDS, 15, "nine, and six more with the climates (tests/climate.rs)");
         let [w, _, top] = sprite_frame(PALM);
         assert!(top > 8.0 && w < 4.0, "palm {w} wide, {top} tall");
         let [_, _, top] = sprite_frame(FAN_PALM);

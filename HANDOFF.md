@@ -71,6 +71,7 @@ crates/core/        Pure Rust, no I/O, fully unit-tested (tests in crates/core/t
                     country.rs: which country a point is in (built-in borders), traffic side
                     paint.rs: each country's road paint (sourced), no-overtaking bends
                     styles.rs: building colours and roofs, mapped tags then regional style
+                    climate.rs: Köppen-Geiger class (built-in map), ground dryness
                     tropics.rs: where the lowland tropics and the Americas are; roadside.rs: stretch kinds (avenue,
                     periurban, rural, town), tropical props, median palms, estate walls, and what a road ride changes
 crates/relay/       Group-ride relay (lib + bin `velopopuli-relay`, WebSocket, port 47800, stateless)

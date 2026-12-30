@@ -1762,7 +1762,7 @@ mod scenery {
 
     #[test]
     fn trees_of_many_kinds_grow_where_they_belong() {
-        use velopopuli_core::world::{sprite_frame, tree_model, TreeClimate, BIRCH, BROADLEAF, BUSH, COLUMN, PINE, SPRUCE, TREE_KINDS};
+        use velopopuli_core::world::{sprite_frame, tree_model, Flora, TreeClimate, BIRCH, BROADLEAF, BUSH, COLUMN, PINE, SPRUCE, TREE_KINDS};
         // Every kind has a model, standing on the ground, of its own size.
         let top = |k: u8| tree_model(k).positions.chunks(3).map(|p| p[1] as f64).fold(f64::MIN, f64::max);
         for k in 0..TREE_KINDS as u8 {
@@ -1773,7 +1773,7 @@ mod scenery {
 
         // How often each kind turns up over a wide area at one latitude and height.
         let mix = |lat: f64, height_below_tree_line: f64, wood: bool| {
-            let climate = TreeClimate { lat, tree_line: (3600.0 - lat * 38.0).max(600.0) };
+            let climate = TreeClimate { lat, tree_line: (3600.0 - lat * 38.0).max(600.0), southern: false, koppen: None, flora: Flora::Other };
             let mut n = [0usize; TREE_KINDS];
             for i in 0..4000 {
                 let at = ((i % 80) as f64 * 97.0, (i / 80) as f64 * 113.0);

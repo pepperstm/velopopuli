@@ -114,10 +114,14 @@ Lit and unlit parts come back separately (`ride_structures`).
 
 ## Trees
 
-[`trees.rs`](../../crates/core/src/world/trees.rs): six kinds (spruce, pine, broadleaf, birch, a narrow column like a cypress or poplar, and a bush), each one shared low-poly model drawn many times over.
+[`trees.rs`](../../crates/core/src/world/trees.rs): fifteen kinds, each one shared low-poly model drawn many times over: spruce, pine, broadleaf, birch, a narrow column like a cypress or poplar, a bush; the tropical palm, fan palm and rain tree; and, with the climates, eucalyptus, umbrella acacia, olive, columnar cactus, dry scrub and bamboo.
 
 - **Where:** mapped woods are filled on a 5 m lattice at density 0.75. Elsewhere about 180 trees are scattered per chunk. Hedgerows have trees growing out of them too. None grow on the road, in water or on a velodrome's grounds.
 - **Which:** the mix follows altitude and latitude. Conifers take over towards the tree line and in the north (from 52° to 62°); broadleaves in the middle latitudes; columns south of about 44°. The **tree line** is `3600 − 38 × |latitude|` metres, at least 600 m.
+- **Climate:** each chunk looks up its Köppen-Geiger class ([`climate.rs`](../../crates/core/src/world/climate.rs), Beck et al. 2023, 1991–2020, at 0.1°) and its flora (`trees::Flora`, from the country's continent, with Australia on its own). Where `Climate::regional` has a mix for the pair, it replaces the rules above below the tree line: cacti and scrub in American deserts, acacia and scrub in the Old World's, eucalyptus across Australia, olive, pine and cypress round the Mediterranean (oak, chaparral and planted eucalyptus in California and Chile, fynbos scrub at the Cape), acacia on the African savanna, bamboo in tropical and subtropical Asia, pine and oak in the American subtropics. Temperate, boreal and polar climates, and the American tropics, keep the rules above, so Europe north of the Mediterranean is unchanged. The plants typical of each pair are from general knowledge of the biomes; the shares, and drawing a plant as its nearest model (mesquite as an acacia), are judgement calls.
+- **Dry country:** outside mapped woods, a desert keeps 12% of the scattered trees and a steppe 40% (`Climate::cover`), and the ground browns towards bare earth (`DRY_GROUND`, by `climate::dryness_at`, blended between cells so there's no edge). Judgement calls.
+- **The data:** `crates/core/data/climate.bin` (290 KB), made by [`scripts/climate.py`](../../scripts/climate.py) from the GeoTIFFs in Beck et al.'s archive; its header gives the source, command and layout. A sea cell within three cells of land takes the nearest land's class.
+- **Adding a kind:** a model in `tree_model`, a `KINDS` bump, and a place in a mix. Both renderers take every kind from Rust; the page's sprite atlas is `KINDS` × 256 px wide (3,840 now), so keep it under 4,096.
 - **Far away:** from 200 m, with the switch spread over 30 m so it isn't seen as one line the page draws trees as camera-facing sprites (`sprite_frame`).
 
 ## Fields
