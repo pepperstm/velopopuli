@@ -41,7 +41,7 @@ fn geo(route: &Route, pts: &[(f64, f64)]) -> Vec<[f64; 2]> {
 
 /// A 10 × 10 m house centred `x` metres east of the road, `along` metres along it.
 fn house(route: &Route, id: u64, x: f64, along: f64) -> Footprint {
-    Footprint { id, height: 6.0, ring: geo(route, &[(x - 5.0, along - 5.0), (x + 5.0, along - 5.0), (x + 5.0, along + 5.0), (x - 5.0, along + 5.0), (x - 5.0, along - 5.0)]) }
+    Footprint { id, height: 6.0, ring: geo(route, &[(x - 5.0, along - 5.0), (x + 5.0, along - 5.0), (x + 5.0, along + 5.0), (x - 5.0, along + 5.0), (x - 5.0, along - 5.0)]), ..Default::default() }
 }
 
 /// The corridor's map: the route's own carriageway (0–3000 m), the opposite one 14 m east
@@ -524,7 +524,12 @@ mod out_and_back {
                 let p = route.sample_at(along as f64);
                 let (lat, lon) = route.to_lat_lon(p.x + x, p.z);
                 let d = 5.0 / M_PER_DEG;
-                houses.push(Footprint { id: houses.len() as u64, height: 6.0, ring: vec![[lat - d, lon - d], [lat - d, lon + d], [lat + d, lon + d], [lat + d, lon - d], [lat - d, lon - d]] });
+                houses.push(Footprint {
+                    id: houses.len() as u64,
+                    height: 6.0,
+                    ring: vec![[lat - d, lon - d], [lat - d, lon + d], [lat + d, lon + d], [lat + d, lon - d], [lat - d, lon - d]],
+                    ..Default::default()
+                });
             }
         }
         let world = World::with_map(route.clone(), None, 0.0, Some(&scenery), &houses).with_roadside(Course::Race);

@@ -1057,7 +1057,25 @@ mod buildings {
     fn footprint(route: &Route, id: u64, height: f32, outline: &[(f64, f64)]) -> Footprint {
         let mut ring: Vec<[f64; 2]> = outline.iter().map(|(x, z)| route.to_lat_lon(*x, *z)).map(|(lat, lon)| [lat, lon]).collect();
         ring.push(ring[0]);
-        Footprint { id, height, ring }
+        Footprint { id, height, ring, ..Default::default() }
+    }
+
+    #[test]
+    fn a_hipped_roof_slopes_up_from_all_four_walls() {
+        let route = Arc::new(build_route("flat", &straight(1000.0, |_| Some(100.0))).unwrap());
+        let z0 = route.z[100];
+        let outline = [(30.0, z0), (42.0, z0), (42.0, z0 + 8.0), (30.0, z0 + 8.0)];
+        let mut print = footprint(&route, 1, 6.0, &outline);
+        print.tags.roof_shape = Some("hipped".into());
+        let world = World::new(route.clone(), None, 0.0).with_buildings(&[print]);
+        let mesh = world.chunk((36.0 / CHUNK).floor() as i32, ((z0 + 4.0) / CHUNK).floor() as i32).buildings;
+        let points: Vec<[f64; 3]> =
+            mesh.positions.chunks(3).map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]).filter(|p| (29.0..43.0).contains(&p[0]) && (z0 - 1.0..z0 + 9.0).contains(&p[2])).collect();
+        let top = points.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+        let ridge: Vec<f64> = points.iter().filter(|p| p[1] > top - 0.01).map(|p| p[0]).collect();
+        let (from, to) = (ridge.iter().copied().fold(f64::MAX, f64::min), ridge.iter().copied().fold(f64::MIN, f64::max));
+        // 45° hips: the 12 m ridge is shortened by half the 8 m width at each end.
+        assert!((from - 34.0).abs() < 0.1 && (to - 38.0).abs() < 0.1, "ridge from {from} to {to}");
     }
 
     #[test]
